@@ -615,7 +615,10 @@ function drawUpdateCard() {
 async function drawVersion() {
   try {
     const v = await window.sld.version();
-    $('#uVersion').textContent = `SLD Studio ${v.version} · build ${short(v.sha)} · ${v.mode === 'git' ? 'git checkout' : 'zip install'} · ${v.root}`;
+    const ver = v.version ? `v${v.version}` : '';
+    $('#uVersion').textContent = `SLD Studio ${ver} · build ${short(v.sha)} · ${v.mode === 'git' ? 'git checkout' : 'zip install'} · ${v.root}`;
+    if ($('#appVer')) $('#appVer').textContent = ver;
+    if (ver) document.title = `SLD Studio ${ver}`;
   } catch { /* version line is optional */ }
 }
 
