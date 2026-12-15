@@ -121,12 +121,13 @@ function aggregateUsage(rows, { days = 30, now = Date.now() } = {}) {
 
   const recent = [...filtered]
     .sort((a, b) => (Date.parse(b.created_at || 0) || 0) - (Date.parse(a.created_at || 0) || 0) || (Number(b.id) || 0) - (Number(a.id) || 0))
-    .slice(0, 50)
     .map((r) => ({
       id: r.id ?? null,
       created_at: r.created_at || null,
       user_name: r.user_name || r.os_user || 'unknown',
       machine_name: r.machine_name || '',
+      app_version: r.app_version || '',
+      revision: r.revision || '',
       action: r.action || '',
       invoice_number: r.invoice_number || null,
       drawing_no: r.drawing_no || null,
@@ -285,12 +286,12 @@ class UsageTracker {
     if (!base) return { ok: false, error: 'No e-api base URL configured.' };
 
     const daysNum = Number(days) || 0;
-    const cutoff = daysNum > 0 ? Date.now() - daysNum * 86400000 : 0;
+    // Offline events can arrive late, so ID order is not timestamp order.
+    const seen = new Set();
     const all = [];
     const limit = 100;
 
-    for (let page = 0; page < 10; page++) {
-      const offset = page * limit;
+    for (let offset = 0; ; offset += limit) {
       const url = `${base.replace(/\/+$/, '')}/api/data/${USAGE_TABLE}?sort=id&order=desc&limit=${limit}&offset=${offset}`;
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 15000);
@@ -305,13 +306,17 @@ class UsageTracker {
         if (!r.ok) {
           return { ok: false, status: r.status, error: `${r.status} ${body?.message || text.slice(0, 180)}` };
         }
-        const rows = Array.isArray(body?.data) ? body.data : [];
-        all.push(...rows);
-        if (rows.length < limit) break;
-        if (cutoff > 0) {
-          const lastTime = Date.parse(rows[rows.length - 1]?.created_at);
-          if (Number.isFinite(lastTime) && lastTime < cutoff) break;
+        const rows = body?.data;
+        if (!Array.isArray(rows)) return { ok: false, error: 'Unexpected usage response from e-api.' };
+        const before = all.length;
+        for (const row of rows) {
+          if (row.id == null) return { ok: false, error: 'Usage event is missing its ID.' };
+          if (seen.has(row.id)) continue;
+          seen.add(row.id);
+          all.push(row);
         }
+        if (rows.length < limit) break;
+        if (all.length === before) return { ok: false, error: 'The API repeated a page. Refresh to retry.' };
       } catch (e) {
         return {
           ok: false,

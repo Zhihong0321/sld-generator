@@ -68,6 +68,11 @@ function getStore() {
   return store;
 }
 
+function drawingNames() {
+  const { drawn_by, approved_by } = getStore().raw();
+  return { drawn_by, approved_by };
+}
+
 function getSettings() {
   const raw = getStore().raw();
   const v = vaultMgr ? vaultMgr.getCredentials() : {};
@@ -144,7 +149,7 @@ function buildProject(form, library) {
   Object.assign(p.project, {
     account_holder: str(f.account_holder), address: str(f.address), tnb_account_no: str(f.tnb_account_no),
     drawing_no: safeName(f.drawing_no) || `ATAP-SLD-${stamp()}`, revision: str(f.revision) || '01',
-    date: new Date().toISOString().slice(0, 10), drawn_by: str(f.drawn_by),
+    date: new Date().toISOString().slice(0, 10), drawn_by: str(f.drawn_by), approved_by: str(f.approved_by),
   });
   p.supply = { phase: Number(f.phase) === 1 ? 1 : 3 };
   p.pv_module = str(f.module);
@@ -316,6 +321,7 @@ ipcMain.handle('settings:get', async () => {
   }
   const hasOverrides = VAULT_FIELDS.some((k) => Boolean(overrides[k]));
   const general = {
+    ...drawingNames(),
     python: typeof raw.python === 'string' && raw.python.trim() ? raw.python.trim() : DEFAULTS.python,
     uploaderName: typeof raw.uploaderName === 'string' ? raw.uploaderName : '',
   };
@@ -649,7 +655,7 @@ ipcMain.handle('pe:trace', async (_e, a) => {
     }
     const conv = pe.traceToLayout(t.trace);
     const aiRoof = ['tile', 'metal_deck'].includes(t.trace.roof_type) ? t.trace.roof_type : '';
-    const file = pe.writePeProject(PROJECTS, {
+    const file = pe.writePeProject(PROJECTS, { ...drawingNames(),
       invoiceNumber: a.invoiceNumber, clientName: a.clientName, address: a.address, module: a.module,
       expected: a.expected ?? null, roofType: a.roofType || aiRoof || 'tile', rotate: a.rotate, layout: conv.layout,
       source: { url: a.url, model: t.model, traced: new Date().toISOString(), modules: conv.count,
@@ -685,7 +691,7 @@ ipcMain.handle('pe:build', async (_e, a) => {
   try {
     const file = peFile(a?.invoiceNumber);
     if (!fs.existsSync(file)) return { ok: false, error: 'Trace the PV drawing first.' };
-    pe.writePeProject(PROJECTS, { invoiceNumber: a.invoiceNumber, clientName: a.clientName, address: a.address,
+    pe.writePeProject(PROJECTS, { ...drawingNames(), invoiceNumber: a.invoiceNumber, clientName: a.clientName, address: a.address,
       module: a.module, expected: a.expected ?? null, roofType: a.roofType, rotate: a.rotate });
     const res = await peBuild(file);
     getUsage().record({

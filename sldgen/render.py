@@ -14,7 +14,7 @@ from xml.sax.saxutils import escape
 from . import rules as R
 
 W, H = 420, 297
-SCHED_W = 155.0         # equipment schedule width; the QP / CP endorsement blocks sit to its right
+SCHED_W = 155.0         # equipment schedule width
 FONT = "Arial, Helvetica, sans-serif"
 CHAR_W = 0.56          # average glyph advance as a fraction of the font size
 GREEN = "#1a7f37"
@@ -503,39 +503,6 @@ def table(sh, x, y, title, header, rows, widths, rh=4.3, size=1.55):
     return y
 
 
-def stamp_block(sh, x, y, w, title, rows, stamp_label):
-    h = 36.0
-    sh.rect(x, y, w, h, "fr")
-    sh.rect(x, y, w, 5, "hdr")
-    sh.text(x + w / 2, y + 3.5, title, 1.8, "middle", True, max_w=w - 2)
-    yy = y + 9
-    for label, value in rows:
-        sh.text(x + 1.5, yy, label, 1.55, bold=True)
-        sh.text(x + 36, yy, value or "__________________", 1.55, max_w=w - 37)
-        yy += 4.1
-    sh.text(x + 1.5, y + h - 7, "Signature: ____________________", 1.55)
-    sh.text(x + 1.5, y + h - 2.5, "Date:  ___ / ___ / ______", 1.55)
-    sh.rect(x + w - 24, y + 22.5, 22, 12, "box")
-    sh.text(x + w - 13, y + 29.3, stamp_label, 1.4, "middle")
-
-
-def draw_endorsements(sh, d, p):
-    """QP and CP endorsement blocks, bottom of the diagram frame, right of the schedule."""
-    people = p["people"]
-    y, w = 197.0, 70.0
-    stamp_block(sh, 172.0, y, w, "SEDA MALAYSIA QUALIFIED PERSON (QP)", [
-        ("Qualified Person Name:", people.get("qp_name")),
-        ("SEDA GCPV Cert. No.:", people.get("qp_cert_no")),
-        ("Registered Svc Provider:", people.get("rpvsp")),
-    ], "OFFICIAL QP STAMP")
-    stamp_block(sh, 245.0, y, w, "ST REGISTERED COMPETENT PERSON", [
-        ("Competent Person Name:", people.get("cp_name")),
-        ("Category:", people.get("cp_category") or "PW4 / A0 / PEPC"),
-        ("ST Competency Cert. No.:", people.get("cp_cert_no")),
-        ("ST Contractor Reg. (Form Q):", people.get("contractor_reg_no")),
-    ], "OFFICIAL ST STAMP")
-
-
 def draw_side(sh, d, p):
     title_column(sh, d, p, 316.0, 94.0, 10.0, 287.0)
 
@@ -703,7 +670,6 @@ def render(d, p):
     sh.line(10, 191, 316, 191, "fr")
     draw_diagram(sh, d, p)
     draw_schedule(sh, d, p)
-    draw_endorsements(sh, d, p)
     draw_side(sh, d, p)
     if d["issues"].errors:
         sh.add(f'<text x="163" y="110" font-size="13" text-anchor="middle" font-weight="bold" fill="{RED}" '

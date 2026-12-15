@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 
 const DEFAULTS = {
-  python: 'python',
+  python: 'python', drawn_by: '', approved_by: '',
   baseUrl: 'https://api.lingsuan.si/v1', model: 'gpt-6.1-terra', apiKey: '',
   eapiBase: 'https://e-api.up.railway.app', eapiKey: '', uploaderName: '',
   peBase: 'https://api.lingsuan.si/v1', peModel: 'gpt-6.1-terra', peEffort: 'medium', peKey: '',

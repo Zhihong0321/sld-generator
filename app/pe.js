@@ -144,7 +144,9 @@ function writePeProject(dir, a) {
     project: {
       client_name: str(a.clientName), address: str(a.address),
       drawing_no: `PE-${inv}`, revision: str(prev?.project?.revision) || '00',
-      date: new Date().toISOString().slice(0, 10), drawn_by: '', approved_by: '',
+      date: new Date().toISOString().slice(0, 10),
+      drawn_by: str(a.drawn_by ?? prev.project?.drawn_by),
+      approved_by: str(a.approved_by ?? prev.project?.approved_by),
       invoice_number: inv,
     },
     pv_module: str(a.module) || prev.pv_module || '',

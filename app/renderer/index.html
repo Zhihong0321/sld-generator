@@ -103,6 +103,7 @@
               <label class="field"><span class="lbl">Drawing no.</span><input name="drawing_no" placeholder="auto"></label>
               <label class="field"><span class="lbl">Revision</span><input name="revision" placeholder="01"></label>
               <label class="field"><span class="lbl">Drawn by</span><input name="drawn_by"></label>
+              <label class="field"><span class="lbl">Approved by</span><input name="approved_by"></label>
             </div>
           </details>
 
@@ -154,9 +155,9 @@
         <div class="row" style="margin:0">
           <select id="usageDays" style="width:auto">
             <option value="7">Last 7 days</option>
-            <option value="30" selected>Last 30 days</option>
+            <option value="30">Last 30 days</option>
             <option value="90">Last 90 days</option>
-            <option value="0">All time</option>
+            <option value="0" selected>All time</option>
           </select>
           <button id="refreshUsage" class="ghost">Refresh</button>
         </div>
@@ -164,7 +165,17 @@
       <div id="usageStatus" style="margin-bottom:12px"></div>
       <div id="usageStats" class="stat-grid"></div>
       <div class="card"><h2>By user</h2><div id="usageUsers" style="margin-top:10px"></div></div>
-      <div class="card"><h2>Recent activity</h2><div id="usageRecent" style="margin-top:10px"></div></div>
+      <div class="card">
+        <div class="row between">
+          <h2>All activity</h2>
+          <input type="search" id="usageSearch" aria-label="Search activity" placeholder="User, machine, version, drawing, invoice or action" style="max-width:390px">
+        </div>
+        <div id="usageRecent" style="margin-top:10px;overflow-x:auto"></div>
+        <div class="row between" id="usagePager" hidden>
+          <span class="muted" id="usageRange"></span>
+          <div class="row"><button id="usagePrev" class="ghost">Previous</button><button id="usageNext" class="ghost">Next</button></div>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -182,6 +193,12 @@
       <div class="card">
         <h2>Profile &amp; Engine</h2>
         <label class="field" style="margin-top:10px"><span class="lbl">Your name (shown as "uploaded by")</span><input id="sUploader"></label>
+        <h3>Drawing title block</h3>
+        <p class="muted">Saved on this device for new SLDs and PE drawings, including PE rebuilds. You can edit the names on individual SLDs.</p>
+        <div class="grid2" style="grid-template-columns:1fr 1fr">
+          <label class="field"><span class="lbl">DRAWN BY</span><input id="sDrawnBy"></label>
+          <label class="field"><span class="lbl">APPROVED BY</span><input id="sApprovedBy"></label>
+        </div>
         <label class="field"><span class="lbl">Python command</span><input id="sPython"></label>
       </div>
       <div class="card">

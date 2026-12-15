@@ -112,6 +112,22 @@ async function run() {
     assert.strictEqual(aggAll.totals.events, 6);
     assert.strictEqual(aggAll.totals.active_users, 3);
 
+    // History must not stop at 50 displayed events or 1,000 fetched events.
+    const history = Array.from({ length: 1027 }, (_, id) => ({
+      id, app_version: '0.2.3', action: 'app_open', created_at: new Date().toISOString(),
+    }));
+    history[99].created_at = '2001-01-01T00:00:00Z'; // late offline submission
+    u.fetchFn = async url => {
+      const offset = Number(new URL(url).searchParams.get('offset'));
+      return { ok: true, text: async () => JSON.stringify({ data: history.slice(offset, offset + 100) }) };
+    };
+    const complete = await u.fetchSummary({ days: 0 });
+    assert.strictEqual(complete.recent.length, 1027);
+    assert.strictEqual(complete.recent[0].app_version, '0.2.3');
+    assert.strictEqual((await u.fetchSummary({ days: 7 })).totals.events, 1026);
+    u.fetchFn = async () => ({ ok: true, text: async () => JSON.stringify({ data: history.slice(0, 100) }) });
+    assert.strictEqual((await u.fetchSummary()).ok, false);
+
     console.log('All usage tracker tests passed OK.');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

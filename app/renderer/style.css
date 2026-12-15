@@ -153,6 +153,9 @@ pre.report { white-space: pre-wrap; font: 12px/1.5 Consolas, monospace; backgrou
 .vault-services .n::before { content: "• "; color: var(--muted); font-weight: 700; }
 
 #view-usage { overflow-y: auto; }
+#usagePager[hidden] { display: none; }
+#usagePager button:disabled { cursor: default; }
+#usageUsers { overflow-x: auto; }
 .usage-wrap { max-width: 1060px; padding: 22px; }
 .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 10px; margin-bottom: 12px; }
 .stat-card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }

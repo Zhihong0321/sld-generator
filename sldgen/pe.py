@@ -20,7 +20,9 @@ from .project import ROOT, load_library
 from .render import CHAR_W, FONT, RED, f, wrap
 
 W, H = 420, 297
-DEFAULT_ASPECT = 2.1          # module long side / short side when the library has no size
+DEFAULT_ASPECT = 2.01  # CAD symbol proportions only, when the library gives no dimensions
+HOOK_INSET = 0.264     # graphical offsets along the long edge in the two CAD samples
+FAR_INSET = 0.185
 LOGO = ROOT / "app" / "assets" / "eternalgy-logo-white.png"
 
 ROOF_ALIASES = {"tile": "tile", "roof_tile": "tile", "tiles": "tile", "clay": "tile", "concrete_tile": "tile",
@@ -195,7 +197,7 @@ def build_layout(pe):
                 orient = "portrait"
             gap = num(a.get("gap"), 0.03)
             skip = {(int(num(s[0])), int(num(s[1]))) for s in (a.get("skip") or []) if isinstance(s, (list, tuple)) and len(s) >= 2}
-            hook_end = str(a.get("hook_side") or "start").lower() == "end"
+            hook_end = {"start": False, "end": True}.get(str(a.get("hook_side")).lower())
             mw, mh = (1.0, aspect) if orient == "portrait" else (aspect, 1.0)
             for r in range(1, rows + 1):
                 for c in range(1, cols + 1):
@@ -205,14 +207,43 @@ def build_layout(pe):
         except Exception as e:
             problems.append(f"{kind} {i} could not be read ({e}): skipped.")
 
+    rot = int(num(lay.get("rotate"), 0)) % 360
+    orient_hooks(modules, pe["roof_type"], rot if rot in (90, 180, 270) else 0)
     rails = make_rails(modules)
     if not modules:
         problems.append("Layout has no modules: give layout.arrays or layout.modules.")
     return outlines, modules, rails
 
 
+def orient_hooks(modules, roof_type, rot):
+    """Select CAD symbol direction on the final sheet, preserving explicit overrides."""
+    rows = []
+    for m in modules:
+        portrait = (m["orient"] == "portrait") != (rot in (90, 270))
+        # Increasing local long axis may point up or left after rotation.
+        reverse = rot in ((90, 180) if m["orient"] == "portrait" else (180, 270))
+        end = m["hook_end"]
+        if portrait and roof_type == "tile":
+            top = (m["y"], m["x"], -m["y"] - m["h"], -m["x"] - m["w"])[rot // 90]
+            rows.append((top, top + max(m["w"], m["h"]), m))
+        m["hook_end"] = (not portrait and roof_type == "metal_deck") if end is None else end
+        m["reverse"] = reverse
+        m["auto_hook"] = end is None
+
+    # In the tile reference the two banks face the aisle between them.
+    bottom, widest, split = None, 0.2, None
+    for top, end, _ in sorted(rows, key=lambda row: row[0]):
+        if bottom is not None and top - bottom > widest:
+            widest, split = top - bottom, (top + bottom) / 2
+        bottom = max(end, bottom) if bottom is not None else end
+    if split is not None:
+        for _, end, m in rows:
+            if m["auto_hook"]:
+                m["hook_end"] = end < split
+
+
 def make_rails(modules, over=0.2, gap_max=0.2):
-    """Rails cross each module's long side at 25 % and 75 %. Modules of the same orientation
+    """Rails follow the CAD hook symbols. Modules of the same orientation
     that sit in one line with small gaps share continuous rails; a wider gap breaks the run."""
     rails = []
     for orient in ("portrait", "landscape"):
@@ -239,7 +270,9 @@ def make_rails(modules, over=0.2, gap_max=0.2):
                 b = along(run[-1]) + size(run[-1]) + over
                 base = sum(key(x) for x in run) / len(run)
                 span = run[0]["h"] if port else run[0]["w"]
-                for fr in (0.25, 0.75):
+                sides = {m["hook_end"] != m["reverse"] for m in run}
+                far = HOOK_INSET if len(sides) > 1 else FAR_INSET
+                for fr in (HOOK_INSET if False in sides else far, 1 - (HOOK_INSET if True in sides else far)):
                     c = base + fr * span
                     rails.append(((a, c), (b, c)) if port else ((c, a), (c, b)))
                 run = [m] if m is not None else []
@@ -266,9 +299,11 @@ def draw_layout(s, pe, box):
         return len(modules)
     xs, ys = [p[0] for p in pts], [p[1] for p in pts]
     w, h = max(max(xs) - min(xs), 1e-6), max(max(ys) - min(ys), 1e-6)
-    k = min(bw * 0.84 / w, bh * 0.84 / h)
-    ox = bx + bw / 2 - (min(xs) + max(xs)) / 2 * k
-    oy = by + bh / 2 - (min(ys) + max(ys)) / 2 * k
+    # The metal-deck CAD viewport is slightly right and above centre.
+    fill, cx, cy = (0.906, 0.5, 0.504) if pe["roof_type"] == "tile" else (0.787, 0.514, 0.485)
+    k = min(bw * fill / w, bh * fill / h)
+    ox = bx + bw * cx - (min(xs) + max(xs)) / 2 * k
+    oy = by + bh * cy - (min(ys) + max(ys)) / 2 * k
 
     def T(p):
         x, y = R(p)
@@ -280,24 +315,23 @@ def draw_layout(s, pe, box):
         x, y, w_, h_ = m["x"], m["y"], m["w"], m["h"]
         s.poly([T(p) for p in ((x, y), (x + w_, y), (x + w_, y + h_), (x, y + h_))], "w")
     for a, b in rails:
-        s.line(*T(a), *T(b), "t")
-    # Chevron and hook are placed on the finished (rotated) sheet: the samples always put them
-    # at the top of a portrait module and the left of a landscape one ("hook_side": "end" flips).
-    r = max(0.6, min(2.2, 0.17 * k))
+        s.line(*T(a), *T(b), "l")
+    r = 0.135 * k
     for m in modules:
-        cs = [T(p) for p in ((m["x"], m["y"]), (m["x"] + m["w"], m["y"] + m["h"]))]
-        x0, x1 = sorted(c[0] for c in cs)
-        y0, y1 = sorted(c[1] for c in cs)
+        x, y = T((m["x"], m["y"]))
+        u, v = T((m["x"] + m["w"], m["y"] + m["h"]))
+        x0, x1 = sorted((x, u))
+        y0, y1 = sorted((y, v))
         end = m["hook_end"]
         if y1 - y0 >= x1 - x0:
-            ey, hy = (y1, y1 - 0.25 * (y1 - y0)) if end else (y0, y0 + 0.25 * (y1 - y0))
+            ey, hy = (y1, y1 - HOOK_INSET * (y1 - y0)) if end else (y0, y0 + HOOK_INSET * (y1 - y0))
             hx = (x0 + x1) / 2
-            s.poly([(x0, ey), (hx, hy), (x1, ey)], "t", closed=False)
+            s.poly([(x0, ey), (hx, hy), (x1, ey)], "l", closed=False)
         else:
-            ex, hx = (x1, x1 - 0.25 * (x1 - x0)) if end else (x0, x0 + 0.25 * (x1 - x0))
+            ex, hx = (x1, x1 - HOOK_INSET * (x1 - x0)) if end else (x0, x0 + HOOK_INSET * (x1 - x0))
             hy = (y0 + y1) / 2
-            s.poly([(ex, y0), (hx, hy), (ex, y1)], "t", closed=False)
-        s.circle(hx, hy, r, "t")
+            s.poly([(ex, y0), (hx, hy), (ex, y1)], "l", closed=False)
+        s.circle(hx, hy, r, "l")
     return len(modules)
 
 
@@ -346,18 +380,18 @@ def title_column(s, pe, n_modules, x, w):
     def label(y, t):
         s.text(tx, y, t, 1.0, bold=True)
 
-    s.text(tx, 13.5, "THIS DRAWING IS COPYRIGHT PROTECTED", 1.25, bold=True)
+    s.text(tx, 17, "THIS DRAWING IS COPYRIGHT PROTECTED", 1.25, bold=True)
     s.add(f'<g>')
     for i, t in enumerate(["CONTRACTORS MUST CHECK ALL DIMENSIONS ON", "SITE . ONLY FIGURED",
                            "DIMENSIONS ARE TO BE WORKED. DISCREPANCIES", "MUST BE REPORTED IMMEDIATELY TO",
                            "ARCHITECT/ENGINEER BEFORE PROCEEDING."]):
-        s.text(tx, 18 + i * 1.6, t, 1.15, bold=True)
+        s.text(tx, 22 + i * 2.2, t, 1.55, bold=True)
     s.add("</g>")
-    s.line(x, 28, xr, 28, "l")
+    s.line(x, 35, xr, 35, "l")
     for i, t in enumerate(["COPYING & DUPLICATING OF THESE DESIGN", "DRAWINGS ARE STRICTLY PROHIBITED WITHOUT THE",
                            "WRITTEN CONSENT FROM ETERNALGY SDN. BHD."]):
-        s.text(tx, 33 + i * 1.6, t, 1.15, bold=True)
-    s.line(x, 43, xr, 43, "l")
+        s.text(tx, 41 + i * 2.2, t, 1.55, bold=True)
+    s.line(x, 51, xr, 51, "l")
 
     # designer
     y0 = 108
@@ -380,12 +414,12 @@ def title_column(s, pe, n_modules, x, w):
     y1 = 146
     s.line(x, y1, xr, y1, "l")
     label(y1 + 2.2, "CLIENT :")
-    s.text(tx + 1, y1 + 8, pr.get("client_name", ""), 1.9, max_w=w - 4)
-    addr = address_lines(pr.get("address", ""), w - 5)
+    s.text(tx + 4, y1 + 8, pr.get("client_name", ""), 2.65, bold=True, max_w=w - 8)
+    addr = address_lines(pr.get("address", ""), (w - 6) * 1.7 / 2.35)
     if len(addr) > 7:   # keep every word: squeeze the overflow onto the last line
         addr = addr[:6] + [" ".join(addr[6:])]
     for i, t in enumerate(addr):
-        s.text(tx + 1, y1 + 13 + i * 2.3, t, 1.7, max_w=w - 4)
+        s.text(tx + 1, y1 + 15 + i * 3, t, 2.35, max_w=w - 4)
 
     # project title
     y2 = 182
@@ -393,23 +427,23 @@ def title_column(s, pe, n_modules, x, w):
     label(y2 + 2.2, "PROJECT TITLE :")
     kwp = n_modules * num(pe["module"].get("wattage_wp")) / 1000
     proj = pr.get("project_title") or (f"{f(round(kwp, 3), 3)}kWp Solar System" if kwp > 0 else "Solar System")
-    s.text(x + w / 2, y2 + 19, proj, 2.6, "middle", max_w=w - 4)
+    s.text(x + w / 2, y2 + 19, proj, 3.4, "middle", max_w=w - 4)
 
     # drawing title
     y3 = 219
     s.line(x, y3, xr, y3, "l")
     label(y3 + 2.2, "DRAWING TITLE :")
     title = str(pr.get("title") or "MODULE LAYOUT PLAN (RETROFITTED)")
-    for i, t in enumerate(wrap(title, w - 6, 2.6)[:3]):
-        s.text(tx + 1, y3 + 11 + i * 3.4, t, 2.6, max_w=w - 4)
+    for i, t in enumerate(wrap(title, w - 8, 3.4)[:3]):
+        s.text(tx + 1, y3 + 11 + i * 4.3, t, 3.4, max_w=w - 8)
 
     # module used
     y4 = 243
     s.line(x, y4, xr, y4, "l")
     label(y4 + 2.2, "PV MODULE USED :")
     watt = f(num(pe["module"].get("wattage_wp"))) if num(pe["module"].get("wattage_wp")) else "?"
-    s.text(x + w / 2, y4 + 11, f"{pe['module_label'] or 'PV'} / {n_modules}NOS /", 1.9, "middle", max_w=w - 4)
-    s.text(x + w / 2, y4 + 13.6, f"{watt}Wp MODULE", 1.9, "middle")
+    s.text(x + w / 2, y4 + 11, f"{pe['module_label'] or 'PV'} / {n_modules}NOS /", 2.6, "middle", max_w=w - 4)
+    s.text(x + w / 2, y4 + 14.5, f"{watt}Wp MODULE", 2.6, "middle")
 
     # data table
     y5 = 265
@@ -417,10 +451,10 @@ def title_column(s, pe, n_modules, x, w):
     rows = [("Drawn By", pr.get("drawn_by", "")), ("Approved By", pr.get("approved_by", "")),
             ("Date", pr.get("date", "")), ("Scale", pr.get("scale") or "NTS"),
             ("Revision", pr.get("revision", ""))]
-    mid = x + 22
+    mid = x + 26
     for i, (k, v) in enumerate(rows):
         yy = y5 + 2.1 + i * 2.6
-        s.text(tx, yy, f"{k} : {v}", 1.05, max_w=mid - tx - 0.5)
+        s.text(tx, yy, f"{k} : {v}", 1.2, max_w=mid - tx - 3)
         s.line(x, y5 + (i + 1) * 2.6, mid, y5 + (i + 1) * 2.6, "t")
     s.line(mid, y5, mid, y5 + 13, "t")
     s.text(mid + 1, y5 + 7.3, f"Drawing No : {pr.get('drawing_no', '')}", 1.05, max_w=xr - mid - 2)
@@ -430,9 +464,9 @@ def title_column(s, pe, n_modules, x, w):
     rev = str(pr.get("revision", "")).strip()
     for i in range(8):
         bx = x + i * 3
-        s.rect(bx, y5 + 13, 3, 3.6, "t")
+        s.rect(bx, y5 + 13, 3, 5.85, "t")
         if i < len(rev):
-            s.text(bx + 1.5, y5 + 15.7, rev[i], 1.6, "middle", True)
+            s.text(bx + 1.5, y5 + 16.7, rev[i], 1.6, "middle", True)
 
 
 # --- sheet -----------------------------------------------------------------------------
@@ -440,21 +474,25 @@ def title_column(s, pe, n_modules, x, w):
 def render_pe(pe):
     """Draw the sheet. Returns (svg, info). Never raises for bad input."""
     s = Svg()
-    s.rect(18, 8, 386, 281, "k")
-    tx = 354
-    s.line(tx, 8, tx, 289, "k")
     rt = pe["roof_type"]
-
-    box = (26, 26, 172, 202)
+    # A3 frame and layout window measured in mm on each CAD sheet.
+    if rt == "tile":
+        left, top, tx, right, bottom = 20.36, 13, 348.32, 400.60, 283.85
+        box = (28.79, 32.47, 163.23, 196.60)
+    else:
+        left, top, tx, right, bottom = 19.90, 10.96, 350.48, 403.18, 283.97
+        box = (29.29, 27.56, 164.55, 198.16)
+    s.rect(left, top, right - left, bottom - top, "l")
+    s.line(tx, top, tx, bottom, "l")
     s.rect(*box, "l")
     try:
         n = draw_layout(s, pe, box)
     except Exception as e:
         n = 0
         pe["problems"].append(f"Layout could not be drawn ({e}).")
-    s.text(box[0] + box[2] / 2, 240, "PV MODULE LAYOUT", 3.0, "middle", True, under=True)
+    s.text(box[0] + box[2] / 2, box[1] + box[3] + 6.5, "PV MODULE LAYOUT", 4.5, "middle", True, under=True)
     for i, t in enumerate(CONFIRM):
-        s.text(28, 255 + i * 2.6, t, 1.8, bold=True)
+        s.text(34, 256 + i * 3.3, t, 2.6, bold=True)
 
     exp = pe.get("expected_modules")
     if exp not in (None, "") and int(num(exp, -1)) != n:
@@ -466,7 +504,7 @@ def render_pe(pe):
         pe["problems"].append(f"Mounting details could not be loaded ({e}).")
 
     try:
-        title_column(s, pe, n, tx, 404 - tx)
+        title_column(s, pe, n, tx, right - tx)
     except Exception as e:
         pe["problems"].append(f"Title block could not be completed ({e}).")
 

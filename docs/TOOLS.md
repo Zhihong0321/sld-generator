@@ -142,7 +142,7 @@ SLD project file.
 | `layout.modules` | Single modules, e.g. traced from a PV drawing: `{"rect": [x, y, w, h]}` (orientation from the shape) or `{"at": [x, y], "orientation": ...}`. Rails join across neighbouring modules automatically |
 | `layout.rotate` | 0, 90 (clockwise), 180 or 270. Enter the layout as on the invoice PV drawing, then rotate it the way the PE sheet shows it |
 
-Layout units: **1 = the module's short side**. A portrait module is 1 wide and about 2.1
+Layout units: **1 = the module's short side**. A portrait module is 1 wide and about 2.01
 tall (the library's `length_mm` / `width_mm` set this when given). Measure the module
 width in pixels on the PV drawing and divide every position by it. y grows downwards.
 Rails (2 per module, across the long side) and hooks are placed automatically.

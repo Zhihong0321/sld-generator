@@ -200,7 +200,7 @@ async function reviseFrom(file, rev) {
   setField('dc_length_m', p.cables?.dc_length_m); setField('ac_length_m', p.cables?.ac_length_m);
   setField('ac_mcb_a', p.overrides?.ac_mcb_a);
   setField('main_switch_a', p.pcc?.main_switch_a); setField('main_rcd_a', p.pcc?.main_rcd_a); setField('main_rcd_ma', p.pcc?.main_rcd_ma);
-  for (const k of ['account_holder', 'address', 'tnb_account_no', 'drawing_no', 'drawn_by']) setField(k, p.project?.[k]);
+  for (const k of ['account_holder', 'address', 'tnb_account_no', 'drawing_no', 'drawn_by', 'approved_by']) setField(k, p.project?.[k]);
   for (const k of ['qp_name', 'qp_cert_no', 'rpvsp', 'cp_name', 'cp_category', 'cp_cert_no', 'contractor_reg_no']) setField(k, p.people?.[k]);
   const n = parseInt(rev || p.project?.revision, 10);
   setField('revision', String(Number.isFinite(n) ? n + 1 : 1).padStart(2, '0'));
@@ -314,12 +314,23 @@ $('#vaultForm').addEventListener('submit', async (ev) => {
   updateNavVault();
   closeVaultModal();
   if (settingsFilled) await loadSettings(true);
+  if ($('#view-usage').classList.contains('active')) loadUsage();
 });
 
 // ---------- settings ----------
 // General fields and manual API overrides are saved separately so editing uploaderName
 // or python never writes override keys that would shadow the company vault.
-const GENERAL_FIELDS = { sUploader: 'uploaderName', sPython: 'python' };
+function applyDrawingDefaults(general) {
+  for (const key of ['drawn_by', 'approved_by']) {
+    const input = form.elements[key];
+    const useDefault = input.value === input.defaultValue;
+    input.defaultValue = (general[key] || '').trim();
+    if (useDefault) input.value = input.defaultValue;
+  }
+}
+
+window.sld.getSettings().then(s => applyDrawingDefaults(s.general || {}));
+const GENERAL_FIELDS = { sDrawnBy: 'drawn_by', sApprovedBy: 'approved_by', sUploader: 'uploaderName', sPython: 'python' };
 const OVERRIDE_FIELDS = {
   sBase: 'baseUrl', sModel: 'model', sKey: 'apiKey', sEapiBase: 'eapiBase', sEapiKey: 'eapiKey',
   sPeBase: 'peBase', sPeModel: 'peModel', sPeEffort: 'peEffort', sPeKey: 'peKey',
@@ -446,6 +457,7 @@ async function saveSettingsFields(fieldMap) {
   }
   let r;
   try { r = await window.sld.saveSettings(patch); } catch (e) { r = { ok: false, error: e.message }; }
+  if (r.ok && 'drawn_by' in patch) applyDrawingDefaults(patch);
   $('#sStatus').className = r.ok ? 'saved-ok' : 'issue error';
   $('#sStatus').textContent = r.ok ? `Saved ✓ ${new Date().toLocaleTimeString()}` : r.error;
   if (r.ok && fieldMap === OVERRIDE_FIELDS && VAULT.exists && !VAULT.unlocked) {
@@ -503,7 +515,15 @@ const USAGE_LABELS = {
   app_open: 'App opened',
 };
 
+let usageEvents = [], usagePage = 0, usageRequest = 0;
+const USAGE_PAGE_SIZE = 25;
+
 async function loadUsage() {
+  const request = ++usageRequest;
+  usageEvents = [];
+  usagePage = 0;
+  $('#usagePager').hidden = true;
+  for (const id of ['usageStats', 'usageUsers', 'usageRecent']) document.getElementById(id).replaceChildren();
   const status = $('#usageStatus');
   const days = Number($('#usageDays')?.value ?? 30);
   status.innerHTML = '<p class="muted">Loading usage…</p>';
@@ -513,6 +533,7 @@ async function loadUsage() {
   } catch (e) {
     r = { ok: false, error: e.message };
   }
+  if (request !== usageRequest) return;
   if (!r || !r.ok) {
     status.innerHTML = r?.locked
       ? `<div class="issue error">${esc(r.error)} <button class="secondary" id="usageUnlock" style="margin-left:8px">Unlock</button></div>`
@@ -526,15 +547,19 @@ async function loadUsage() {
 
   const t = r.totals || {};
   const pending = r.pendingLocal ? ` · ${r.pendingLocal} queued offline` : '';
-  status.innerHTML = `<span class="muted">${t.events || 0} event(s) in range${pending}</span>`;
+  status.innerHTML = `<span class="muted">Company API � ${t.events || 0} events � Updated ${new Date().toLocaleTimeString()}${pending}</span>`;
 
   const stats = [
-    [t.sld_generate || 0, 'SLDs generated'],
+    [t.sld_generate || 0, 'SLD runs'],
+    [t.sld_passed || 0, 'SLDs passed'],
+    [t.pe_build || 0, 'PE rebuilds'],
+    [t.app_open || 0, 'App opens'],
+    [t.total_tokens || 0, 'AI tokens'],
     [t.pe_trace || 0, 'PE drawings traced'],
     [t.ai_parse || 0, 'AI form fills'],
     [t.sld_upload || 0, 'SLDs uploaded'],
     [t.active_users || 0, 'Active users'],
-    [`${Number(t.total_kwp || 0).toFixed(1)} kWp`, 'Total SLD capacity'],
+    [`${Number(t.total_kwp || 0).toFixed(1)} kWp`, 'Capacity across runs'],
   ];
   $('#usageStats').innerHTML = stats.map(([v, l]) =>
     `<div class="stat-card"><div class="stat-val">${esc(v)}</div><div class="stat-lbl">${esc(l)}</div></div>`
@@ -543,11 +568,11 @@ async function loadUsage() {
   const users = r.byUser || [];
   $('#usageUsers').innerHTML = users.length
     ? `<table class="tbl"><thead><tr>
-        <th>User</th><th class="num">SLDs</th><th class="num">PE</th><th class="num">AI fills</th><th class="num">Uploads</th><th class="num">Total kWp</th><th>Last active</th>
+        <th>User</th><th class="num">SLDs</th><th class="num">Traces</th><th class="num">Rebuilds</th><th class="num">AI fills</th><th class="num">Uploads</th><th class="num">Total kWp</th><th>Last active</th>
       </tr></thead><tbody>${users.map((u) => `<tr>
         <td><b>${esc(u.user_name)}</b>${u.machines?.length ? `<div class="muted" style="font-size:11px">${esc(u.machines.join(', '))}</div>` : ''}</td>
         <td class="num">${esc(u.sld_generate)}</td>
-        <td class="num">${esc(u.pe_trace)}</td>
+        <td class="num">${esc(u.pe_trace)}</td><td class="num">${esc(u.pe_build)}</td>
         <td class="num">${esc(u.ai_parse)}</td>
         <td class="num">${esc(u.sld_upload)}</td>
         <td class="num">${esc(Number(u.total_kwp || 0).toFixed(1))}</td>
@@ -555,29 +580,45 @@ async function loadUsage() {
       </tr>`).join('')}</tbody></table>`
     : '<p class="muted" style="margin:0">No usage recorded in this period yet.</p>';
 
-  const recent = r.recent || [];
+  usageEvents = r.recent || [];
+  renderUsagePage();
+}
+
+function renderUsagePage() {
+  const query = $('#usageSearch').value.trim().toLowerCase();
+  const matches = query ? usageEvents.filter(ev =>
+    [...Object.values(ev), USAGE_LABELS[ev.action]].join(' ').toLowerCase().includes(query)) : usageEvents;
+  const start = usagePage * USAGE_PAGE_SIZE;
+  const recent = matches.slice(start, start + USAGE_PAGE_SIZE);
+  $('#usagePager').hidden = !matches.length;
+  $('#usageRange').textContent = `${start + 1}�${start + recent.length} of ${matches.length} events`;
+  $('#usagePrev').disabled = usagePage === 0;
+  $('#usageNext').disabled = start + recent.length >= matches.length;
   $('#usageRecent').innerHTML = recent.length
     ? `<table class="tbl"><thead><tr>
         <th>Time</th><th>User</th><th>Action</th><th>Drawing / Invoice</th><th>Output</th><th>Result</th>
       </tr></thead><tbody>${recent.map((ev) => {
-        const ref = [ev.drawing_no, ev.invoice_number].filter(Boolean).join(' · ') || '—';
+        const ref = [ev.drawing_no, ev.revision ? `Rev ${ev.revision}` : null, ev.invoice_number].filter(Boolean).join(' · ') || '—';
         const out = [
           ev.kwp != null ? `${ev.kwp} kWp` : '',
           ev.module_count != null ? `${ev.module_count} panels` : '',
-          ev.model || '',
+          ev.model || '', ev.tokens != null ? `${ev.tokens} tokens` : '',
         ].filter(Boolean).join(' · ') || '—';
         const resCls = ev.result === 'passed' || ev.result === 'ok' ? 'b-ok' : (ev.result === 'failed' || ev.result === 'error' ? 'b-bad' : 'b-none');
         return `<tr>
           <td class="muted">${esc(ev.created_at ? new Date(ev.created_at).toLocaleString() : '—')}</td>
-          <td>${esc(ev.user_name)}</td>
+          <td>${esc(ev.user_name)}<div class="muted">${esc([ev.machine_name, ev.app_version].filter(Boolean).join(' � '))}</div></td>
           <td>${esc(USAGE_LABELS[ev.action] || ev.action)}</td>
           <td>${esc(ref)}</td>
           <td class="muted">${esc(out)}</td>
           <td>${ev.result ? `<span class="badge ${resCls}">${esc(ev.result)}</span>` : '—'}</td>
         </tr>`;
       }).join('')}</tbody></table>`
-    : '<p class="muted" style="margin:0">No recent activity.</p>';
+    : '<p class="muted" style="margin:0">No matching activity.</p>';
 }
+$('#usageSearch').addEventListener('input', () => { usagePage = 0; renderUsagePage(); });
+$('#usagePrev').addEventListener('click', () => { usagePage--; renderUsagePage(); });
+$('#usageNext').addEventListener('click', () => { usagePage++; renderUsagePage(); });
 $('#usageDays')?.addEventListener('change', loadUsage);
 $('#refreshUsage')?.addEventListener('click', loadUsage);
 
