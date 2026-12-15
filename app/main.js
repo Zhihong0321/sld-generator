@@ -577,7 +577,11 @@ ipcMain.handle('update:apply', async () => {
   sendUpdate({ type: 'applied', ...r });
   return r;
 });
-ipcMain.handle('update:restart', () => { app.relaunch(); app.exit(0); });
+ipcMain.handle('update:restart', () => {
+  app.releaseSingleInstanceLock();
+  app.relaunch();
+  app.exit(0);
+});
 ipcMain.handle('app:version', async () => {
   const v = await updater.localVersion();
   let pkg = {};

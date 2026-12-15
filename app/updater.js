@@ -28,21 +28,57 @@ function run(cmd, args, cwd) {
   });
 }
 
-async function gh(url) {
+async function gh(url, fetchFn = globalThis.fetch) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 20000);
   try {
-    const r = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': 'sld-studio', Accept: 'application/vnd.github+json' } });
+    const r = await fetchFn(url, { signal: ctrl.signal, headers: { 'User-Agent': 'sld-studio', Accept: 'application/vnd.github+json' } });
     if (!r.ok) throw new Error(`GitHub ${r.status} ${(await r.text()).slice(0, 120)}`);
     return await r.json();
   } finally { clearTimeout(t); }
 }
 
 class Updater {
-  constructor(root) {
+  constructor(root, { fetchFn } = {}) {
     this.root = root;
     this.versionFile = path.join(root, '.sld-version');
+    this.fetchFn = fetchFn || globalThis.fetch;
     this.last = null;
+  }
+
+  async remoteHeadSha() {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 15000);
+    try {
+      const r = await this.fetchFn(`https://github.com/${OWNER}/${REPO}.git/info/refs?service=git-upload-pack`, {
+        signal: ctrl.signal,
+        headers: { 'User-Agent': 'git/2.40' },
+      });
+      if (r.ok) {
+        const text = await r.text();
+        const m = text.match(new RegExp(`([0-9a-f]{40})\\s+refs\\/heads\\/${BRANCH}\\b`));
+        if (m) return m[1];
+      }
+    } catch { /* fall back to REST API */ } finally { clearTimeout(t); }
+    const head = await gh(`${API}/commits/${BRANCH}`, this.fetchFn);
+    return head.sha;
+  }
+
+  async remoteAppVersion(sha) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 10000);
+    try {
+      const ref = sha || BRANCH;
+      const r = await this.fetchFn(`https://raw.githubusercontent.com/${OWNER}/${REPO}/${ref}/app/package.json`, {
+        signal: ctrl.signal,
+        headers: { 'User-Agent': 'sld-studio' },
+      });
+      if (!r.ok) return null;
+      const pkg = await r.json();
+      return typeof pkg?.version === 'string' && pkg.version.trim() ? pkg.version.trim() : null;
+    } catch {
+      return null;
+    } finally { clearTimeout(t); }
   }
 
   async mode() {
@@ -82,20 +118,25 @@ class Updater {
         const st = await run('git', ['status', '--porcelain', '--untracked-files=no'], this.root);
         res.dirty = st.out ? st.out.split('\n').length : 0;
       } else {
-        const head = await gh(`${API}/commits/${BRANCH}`);
-        res.remote = head.sha;
-        if (!res.local) {
-          res.behind = 1;
-          res.changes = [{ sha: head.sha.slice(0, 7), date: head.commit?.committer?.date, msg: head.commit?.message?.split('\n')[0] || '' }];
-          res.unknownLocal = true;
-        } else if (res.local !== head.sha) {
-          try {
-            const cmp = await gh(`${API}/compare/${res.local}...${head.sha}`);
-            res.behind = cmp.ahead_by || 1;
-            res.changes = (cmp.commits || []).reverse().map((c) => ({ sha: c.sha.slice(0, 7), date: c.commit?.committer?.date, msg: c.commit?.message?.split('\n')[0] || '' }));
-          } catch {
+        const remoteSha = await this.remoteHeadSha();
+        res.remote = remoteSha;
+        if (!res.local || res.local !== remoteSha) {
+          const remoteVer = await this.remoteAppVersion(remoteSha);
+          if (remoteVer) res.remoteVersion = remoteVer;
+          const fallbackMsg = remoteVer ? `SLD Studio v${remoteVer}` : 'New update available';
+          if (!res.local) {
             res.behind = 1;
-            res.changes = [{ sha: head.sha.slice(0, 7), date: head.commit?.committer?.date, msg: head.commit?.message?.split('\n')[0] || '' }];
+            res.changes = [{ sha: remoteSha.slice(0, 7), msg: fallbackMsg }];
+            res.unknownLocal = true;
+          } else {
+            try {
+              const cmp = await gh(`${API}/compare/${res.local}...${remoteSha}`, this.fetchFn);
+              res.behind = cmp.ahead_by || 1;
+              res.changes = (cmp.commits || []).reverse().map((c) => ({ sha: c.sha.slice(0, 7), date: c.commit?.committer?.date, msg: c.commit?.message?.split('\n')[0] || '' }));
+            } catch {
+              res.behind = 1;
+              res.changes = [{ sha: remoteSha.slice(0, 7), msg: fallbackMsg }];
+            }
           }
         }
       }
@@ -116,6 +157,11 @@ class Updater {
       const pkgBefore = this.readPkg();
       let to = null;
       if (mode === 'git') {
+        const st = await run('git', ['status', '--porcelain', '--untracked-files=no'], this.root);
+        if (st.code === 0 && st.out) {
+          const cr = await run('git', ['diff', '--ignore-cr-at-eol', '--quiet'], this.root);
+          if (cr.code === 0) await run('git', ['checkout', '--', '.'], this.root);
+        }
         say('Downloading changes (git pull)…');
         const p = await run('git', ['pull', '--ff-only', 'origin', BRANCH], this.root);
         if (p.code !== 0) {
@@ -147,12 +193,11 @@ class Updater {
   }
 
   async applyZip(say) {
-    const head = await gh(`${API}/commits/${BRANCH}`);
-    const sha = head.sha;
+    const sha = await this.remoteHeadSha();
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sld-update-'));
     try {
       say('Downloading update from GitHub…');
-      const r = await fetch(`https://codeload.github.com/${OWNER}/${REPO}/zip/${sha}`, { headers: { 'User-Agent': 'sld-studio' } });
+      const r = await this.fetchFn(`https://codeload.github.com/${OWNER}/${REPO}/zip/${sha}`, { headers: { 'User-Agent': 'sld-studio' } });
       if (!r.ok) throw new Error(`download failed: HTTP ${r.status}`);
       const zip = path.join(tmp, 'src.zip');
       fs.writeFileSync(zip, Buffer.from(await r.arrayBuffer()));
