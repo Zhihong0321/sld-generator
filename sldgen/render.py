@@ -537,54 +537,7 @@ def draw_endorsements(sh, d, p):
 
 
 def draw_side(sh, d, p):
-    x, w = 318.0, 90.0
-    prot = [(a, b, c) for a, b, c in R.PROTECTION_SETTINGS]
-    y = table(sh, x, 12, "TNB MANDATORY INVERTER PROTECTION SETTINGS", ["PARAMETER FUNCTION",
-              "TRIP VOLTAGE / FREQUENCY", "CLEARING"], prot, [34, 36, 20], 4.1)
-    checks = [(a, b, c, "OK" if ok else "FAIL") for a, b, c, ok in check_rows(d)]
-    y = table(sh, x, y + 3, "DESIGN VERIFICATION", ["CHECK", "RESULT", "LIMIT", ""], checks, [32, 22, 24, 12], 3.9)
-
-    notes = [
-        f"Installation to {', '.join(R.GOVERNING_STANDARDS[:4])}; symbols to IEC 60617.",
-        "Indirect (behind-the-meter) connection: PV feeds the client / consumer DB; "
-        "TNB meter is bi-directional.",
-        "All exposed metalwork bonded with the protective earth cable.",
-        "Warning labels at consumer DB, ACDB, meter and inverter: \"DUAL SUPPLY - ISOLATE BOTH BEFORE SERVICING\".",
-        "Inverter protection settings per TNB table above; to be tested and recorded at commissioning "
-        "(MS IEC 62446).",
-        "Cable lengths and existing DB arrangement to be verified on site.",
-    ]
-    y += 3
-    sh.text(x, y + 2, "GENERAL NOTES", 1.9, bold=True)
-    y += 4.6
-    for i, n in enumerate(notes, 1):
-        sh.text(x, y, f"{i}.", 1.5)
-        y = sh.para(x + 3, y, n, w - 3, 1.5, 1.25) + 0.5
-    top = title_column(sh, d, p, x, w, 285.0)
-    draw_legend(sh, x, y + 1.5, w, top - 2)
-
-
-def draw_legend(sh, x, y, w, y_max):
-    items = [
-        ("PV MODULE", lambda cx, cy: pv_module(sh, cx + 1, cy, 7, 3.6)),
-        ("SWITCH-DISCONNECTOR", lambda cx, cy: switch(sh, cx, cy, 0, "isolator", 4.5, 0.75)),
-        ("CIRCUIT BREAKER (MCB)", lambda cx, cy: switch(sh, cx, cy, 0, "breaker", 4.5, 0.75)),
-        ("FUSE", lambda cx, cy: fuse(sh, cx, cy, 0, 4.5)),
-        ("EARTH", lambda cx, cy: earth(sh, cx, cy - 2)),
-        ("EARTH CONDUCTOR", lambda cx, cy: sh.line(cx - 4.5, cy, cx + 4.5, cy, "en")),
-        ("ENCLOSURE / BOARD", lambda cx, cy: sh.rect(cx - 4.5, cy - 1.8, 9, 3.6, "box")),
-        ("OWNERSHIP BOUNDARY", lambda cx, cy: sh.line(cx - 4.5, cy, cx + 4.5, cy, "dm")),
-        ("No. OF CONDUCTORS", lambda cx, cy: (sh.line(cx - 4.5, cy, cx + 4.5, cy), ticks(sh, cx, cy, 4))),
-    ]
-    rows = (len(items) + 1) // 2
-    rh = min(5.2, (y_max - y - 6) / rows)
-    rh = max(rh, 3.0)
-    sh.text(x, y + 2, "LEGEND", 1.9, bold=True)
-    for i, (label, draw) in enumerate(items):
-        cx = x + 6 + (i % 2) * (w / 2)
-        cy = y + 6.5 + (i // 2) * rh
-        draw(cx, cy)
-        sh.text(cx + 7, cy + 0.6, label, 1.4, max_w=w / 2 - 14)
+    title_column(sh, d, p, 316.0, 94.0, 10.0, 287.0)
 
 
 # Integrator details printed in the title block when the project does not give its own.
@@ -601,13 +554,14 @@ def nice_date(v):
         return str(v or "").strip()
 
 
-def title_column(sh, d, p, x, w, y_bottom):
-    """Title block, top to bottom as on the Eternalgy sheets: copyright note, revision table,
+def title_column(sh, d, p, x, w, y_top, y_bottom):
+    """Title block filling the right column (y_top to y_bottom): copyright note, revision table,
     PV module summary, logo, client, integrator, project title, drawing title, data grid.
-    Anchored to y_bottom; returns the y of its top edge. Never raises on missing data."""
+    Never raises on missing data."""
     pr, mod = p["project"], d["module"]
     tx = x + 2.0
     inner = w - 4.0
+    total_h = y_bottom - y_top
     try:
         from .pe import address_lines, logo_data_uri
         uri = logo_data_uri()
@@ -619,114 +573,127 @@ def title_column(sh, d, p, x, w, y_bottom):
         return rows or []
 
     def label(y, t):
-        sh.text(tx, y + 2.2, t, 1.1, bold=True)
-
-    secs = []   # (height, draw(y0))
-
-    def copyright_(y0):
-        sh.text(tx, y0 + 3.6, "THIS DRAWING IS COPYRIGHT PROTECTED", 1.5)
-        for i, t in enumerate(["CONTRACTORS MUST CHECK ALL DIMENSIONS ON", "SITE . ONLY FIGURED",
-                               "DIMENSIONS ARE TO BE WORKED. DISCREPANCIES", "MUST BE REPORTED IMMEDIATELY TO",
-                               "ARCHITECT/ENGINEER BEFROE PROCEEDING."]):
-            sh.text(tx, y0 + 7.6 + i * 1.7, t, 1.3, max_w=inner)
-    secs.append((16.0, copyright_))
-
-    def revisions(y0):
-        sh.rect(tx, y0 + 1.5, inner, 12.0, "fr")
-        sh.line(tx, y0 + 4.7, tx + inner, y0 + 4.7, "th")
-        sh.line(tx + 6, y0 + 1.5, tx + 6, y0 + 13.5, "th")
-        sh.line(tx + 17, y0 + 1.5, tx + 17, y0 + 13.5, "th")
-        sh.text(tx + 1.2, y0 + 4.0, "NO", 1.2)
-        sh.text(tx + 7.2, y0 + 4.0, "TARIKH", 1.2)
-    secs.append((15.0, revisions))
+        sh.text(tx, y + 3.0, t, 1.25, bold=True)
 
     lines = [f"{str(mod.get('brand', '')).upper()} PV MODULE".strip(),
              f"{mod.get('model', '')} X {d['array']['n_modules']} NOS", ""]
     for i, st in enumerate(d["strings"], 1):
         lines.append(f"STRING {i}: {f(mod['wattage_wp'])}W x {st['modules']} NOS")
 
+    h_copyright = 22.0
+    h_revisions = 34.0
+    h_summary = max(32.0, 10.0 + 3.8 * len(lines))
+    h_logo = 22.0
+    h_integrator = 30.0
+    h_project = 24.0
+    h_drawing = 24.0
+    h_grid = 23.0
+    fixed_sum = h_copyright + h_revisions + h_summary + h_logo + h_integrator + h_project + h_drawing + h_grid
+    h_client = max(34.0, total_h - fixed_sum)
+
+    def copyright_(y0):
+        sh.text(tx, y0 + 5.0, "THIS DRAWING IS COPYRIGHT PROTECTED", 1.65, bold=True)
+        for i, t in enumerate(["CONTRACTORS MUST CHECK ALL DIMENSIONS ON", "SITE . ONLY FIGURED",
+                               "DIMENSIONS ARE TO BE WORKED. DISCREPANCIES", "MUST BE REPORTED IMMEDIATELY TO",
+                               "ARCHITECT/ENGINEER BEFORE PROCEEDING."]):
+            sh.text(tx, y0 + 9.0 + i * 2.1, t, 1.4, max_w=inner)
+
+    def revisions(y0):
+        sh.rect(tx, y0 + 2.5, inner, 28.0, "fr")
+        sh.line(tx, y0 + 7.0, tx + inner, y0 + 7.0, "th")
+        for r in range(1, 5):
+            sh.line(tx, y0 + 7.0 + r * 5.8, tx + inner, y0 + 7.0 + r * 5.8, "th")
+        sh.line(tx + 8, y0 + 2.5, tx + 8, y0 + 30.5, "th")
+        sh.line(tx + 24, y0 + 2.5, tx + 24, y0 + 30.5, "th")
+        sh.text(tx + 1.5, y0 + 5.7, "NO", 1.35)
+        sh.text(tx + 9.5, y0 + 5.7, "TARIKH", 1.35)
+
     def summary(y0):
         for i, t in enumerate(lines):
-            sh.text(tx, y0 + 4.6 + i * 3.0, t, 2.1, max_w=inner)
-    secs.append((3.0 + 3.0 * len(lines) + 2.0, summary))
+            sh.text(tx, y0 + 6.5 + i * 3.8, t, 2.3, max_w=inner)
 
     def logo(y0):
-        sh.add(f'<rect x="{tx:.2f}" y="{y0 + 1.5:.2f}" width="{inner:.2f}" height="10" fill="#1d1d1b"/>')
+        sh.add(f'<rect x="{tx:.2f}" y="{y0 + 4.5:.2f}" width="{inner:.2f}" height="13" fill="#1d1d1b"/>')
         if uri:
             lw = inner - 10
             lh = lw * 85 / 640
-            sh.add(f'<image x="{tx + 5:.2f}" y="{y0 + 6.5 - lh / 2:.2f}" width="{lw:.2f}" height="{lh:.2f}" '
+            sh.add(f'<image x="{tx + 5:.2f}" y="{y0 + 11.0 - lh / 2:.2f}" width="{lw:.2f}" height="{lh:.2f}" '
                    f'href="{uri}"/>')
         else:
-            sh.add(f'<text x="{x + w / 2:.2f}" y="{y0 + 8.2:.2f}" font-size="3" text-anchor="middle" '
+            sh.add(f'<text x="{x + w / 2:.2f}" y="{y0 + 12.2:.2f}" font-size="3.2" text-anchor="middle" '
                    f'font-weight="bold" fill="#fff">ETERNALGY</text>')
-    secs.append((13.0, logo))
 
-    cname = wrap(pr.get("account_holder", ""), inner, 2.4) if pr.get("account_holder") else []
+    cname = wrap(pr.get("account_holder", ""), inner, 2.5) if pr.get("account_holder") else []
     caddr = addr_rows(pr.get("address", ""), inner, 2.0)
 
     def client(y0):
         label(y0, "Client :-")
-        yy = y0 + 6.2
+        yy = y0 + 9.5
         for t in cname:
-            sh.text(tx, yy, t, 2.4, max_w=inner)
-            yy += 3.1
-        yy += 1.6
+            sh.text(tx, yy, t, 2.5, max_w=inner)
+            yy += 3.4
+        yy += 2.0
         for t in caddr:
+            if yy > y0 + h_client - 2.0:
+                break
             sh.text(tx, yy, t, 2.0, max_w=inner)
-            yy += 2.6
-    secs.append((max(16.0, 9.0 + 3.1 * len(cname) + 1.6 + 2.6 * len(caddr)), client))
+            yy += 2.9
 
     iname = pr.get("integrator_name") or DEFAULT_INTEGRATOR[0]
-    iaddr = addr_rows(pr.get("integrator_address") or DEFAULT_INTEGRATOR[1], inner, 1.9)
+    iaddr = addr_rows(pr.get("integrator_address") or DEFAULT_INTEGRATOR[1], inner, 1.95)
 
     def integrator(y0):
         label(y0, "Solar System Integrator :-")
-        sh.text(tx, y0 + 6.6, iname, 2.3, max_w=inner)
+        sh.text(tx, y0 + 9.0, iname, 2.4, max_w=inner)
         for i, t in enumerate(iaddr):
-            sh.text(tx, y0 + 10.6 + i * 2.5, t, 1.9, max_w=inner)
-    secs.append((12.0 + 2.5 * len(iaddr), integrator))
+            sh.text(tx, y0 + 13.5 + i * 2.8, t, 1.95, max_w=inner)
 
     kwp = d["array"]["p_dc_kwp"]
 
     def project(y0):
         label(y0, "Project Title :-")
-        sh.text(x + w / 2, y0 + 7.4, pr.get("project_title") or f"{f(round(kwp, 2))}kWp Solar System",
-                2.6, "middle", max_w=inner)
-    secs.append((10.0, project))
+        sh.text(x + w / 2, y0 + 14.5, pr.get("project_title") or f"{f(round(kwp, 2))}kWp Solar System",
+                3.0, "middle", max_w=inner)
 
     def drawing(y0):
         label(y0, "Drawing Title :-")
-        sh.text(x + w / 2, y0 + 7.4, pr.get("drawing_title") or "Single Line Diagram", 2.6, "middle", max_w=inner)
-    secs.append((10.0, drawing))
+        sh.text(x + w / 2, y0 + 14.5, pr.get("drawing_title") or "Single Line Diagram", 3.0, "middle", max_w=inner)
 
     def grid(y0):
         rows = [("Drawn By", pr.get("drawn_by", "")), ("Approved By", pr.get("approved_by", "")),
                 ("Date", nice_date(pr.get("date", ""))), ("Scale", "NTS"), ("Revision", pr.get("revision", ""))]
-        rh, mid = 2.9, x + 46
+        rh, mid = 4.6, x + 46
         for i, (k, v) in enumerate(rows):
-            sh.text(x + 1.5, y0 + 2.1 + i * rh, f"{k} :- {v}".rstrip(), 1.2, max_w=mid - x - 2.5)
+            sh.text(tx, y0 + 3.1 + i * rh, f"{k} :- {v}".rstrip(), 1.5, max_w=mid - tx - 1.0)
             if i:
                 sh.line(x, y0 + i * rh, mid, y0 + i * rh, "th")
         sh.line(mid, y0, mid, y0 + rh * len(rows), "th")
         sh.line(mid, y0 + rh * 2, x + w, y0 + rh * 2, "th")
         sh.line(mid, y0 + rh * 3, x + w, y0 + rh * 3, "th")
-        sh.text(mid + 1.2, y0 + rh * 2 + 2.1, f"Drawing No :- {pr.get('drawing_no', '')}", 1.2, max_w=x + w - mid - 2)
-    secs.append((2.9 * 5 + 0.5, grid))
+        sh.text(mid + 1.5, y0 + rh * 2 + 3.1, f"Drawing No :- {pr.get('drawing_no', '')}", 1.45, max_w=x + w - mid - 2.5)
 
-    total = sum(h for h, _ in secs)
-    top = y_bottom - total
-    y = top
+    secs = [
+        (h_copyright, copyright_),
+        (h_revisions, revisions),
+        (h_summary, summary),
+        (h_logo, logo),
+        (h_client, client),
+        (h_integrator, integrator),
+        (h_project, project),
+        (h_drawing, drawing),
+        (h_grid, grid),
+    ]
+
+    y = y_top
     for i, (h, draw) in enumerate(secs):
         try:
             draw(y)
         except Exception:                  # one bad field must not blank the rest of the block
-            sh.text(tx, y + 4, "(title block entry could not be drawn)", 1.2, cls="red")
+            sh.text(tx, y + 6, "(title block entry could not be drawn)", 1.3, cls="red")
         y += h
         if i < len(secs) - 1:
             sh.line(x, y, x + w, y, "fr")
-    sh.rect(x, top, w, total, "frb")
-    return top
+    return y_top
 
 
 def render(d, p):
