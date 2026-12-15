@@ -14,7 +14,7 @@ function show(view) {
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + view));
   if (view === 'history') loadHistory();
   if (view === 'usage') loadUsage();
-  if (view === 'settings') loadSettings();
+  if (view === 'settings') { loadSettings(); drawVersion(); }
 }
 
 // ---------- library ----------
@@ -612,13 +612,19 @@ function drawUpdateCard() {
     ? (s.changes || []).slice(0, 15).map((c) => `<li>${esc(c.msg)} <span class="muted">${esc(c.sha)}</span></li>`).join('') : '';
 }
 
+let BOOT_VER = null;
 async function drawVersion() {
   try {
     const v = await window.sld.version();
     const ver = v.version ? `v${v.version}` : '';
+    if (!BOOT_VER) BOOT_VER = { version: v.version || '', sha: v.sha || '' };
     $('#uVersion').textContent = `SLD Studio ${ver} · build ${short(v.sha)} · ${v.mode === 'git' ? 'git checkout' : 'zip install'} · ${v.root}`;
     if ($('#appVer')) $('#appVer').textContent = ver;
     if (ver) document.title = `SLD Studio ${ver}`;
+    if (v.sha !== BOOT_VER.sha || (v.version || '') !== BOOT_VER.version) {
+      $('#uRestart').hidden = false;
+      $('#uState').textContent = `Updated on disk to ${ver || short(v.sha)}. Restart the app to load it.`;
+    }
   } catch { /* version line is optional */ }
 }
 
@@ -665,7 +671,7 @@ async function applyUpdate() {
 $('#uCheck').addEventListener('click', async () => {
   $('#uCheck').disabled = true; $('#uState').textContent = 'Checking GitHub…';
   UP.dismissed = false;
-  try { await window.sld.checkUpdate(); } finally { $('#uCheck').disabled = false; }
+  try { await window.sld.checkUpdate(); await drawVersion(); } finally { $('#uCheck').disabled = false; }
 });
 $('#uApply').addEventListener('click', applyUpdate);
 $('#uRestart').addEventListener('click', () => window.sld.restart());
