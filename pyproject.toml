@@ -15,3 +15,6 @@ sldgen = "sldgen.__main__:main"
 
 [tool.setuptools]
 packages = ["sldgen"]
+
+[tool.setuptools.package-data]
+sldgen = ["pe_*.svg"]

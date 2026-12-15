@@ -23,10 +23,6 @@ W, H = 420, 297
 DEFAULT_ASPECT = 2.1          # module long side / short side when the library has no size
 LOGO = ROOT / "app" / "assets" / "eternalgy-logo-white.png"
 
-ROOF = {
-    "tile": {"hook": "TILE HOOK", "roof": "ROOF TILES", "detail": "4MM THK. STAINLESS STEEL TILE HOOK"},
-    "metal_deck": {"hook": "KLIP-LOK HOOK", "roof": "METAL DECK", "detail": "KLIP-LOK HOOK"},
-}
 ROOF_ALIASES = {"tile": "tile", "roof_tile": "tile", "tiles": "tile", "clay": "tile", "concrete_tile": "tile",
                 "metal_deck": "metal_deck", "metal": "metal_deck", "metaldeck": "metal_deck", "deck": "metal_deck",
                 "klip-lok": "metal_deck", "kliplok": "metal_deck", "metal deck": "metal_deck"}
@@ -307,225 +303,10 @@ def draw_layout(s, pe, box):
 
 # --- fixed details ---------------------------------------------------------------------
 
-def clip_circle(s, cid, cx, cy, r, body):
-    s.add(f'<clipPath id="{cid}"><circle cx="{cx}" cy="{cy}" r="{r}"/></clipPath>')
-    s.add(f'<g clip-path="url(#{cid})">')
-    body()
-    s.add("</g>")
-    s.circle(cx, cy, r, "l")
-
-
-def xbox(s, x, y, w, h, cls="t"):
-    s.rect(x, y, w, h, cls)
-    s.line(x, y, x + w, y + h, cls)
-    s.line(x + w, y, x, y + h, cls)
-
-
-def detail_tile_hook(s, x, y):
-    s.poly([(x, y), (x + 3, y), (x + 3, y + 17), (x, y + 17)], "l")          # upright
-    s.rect(x + 1, y + 3, 1, 7, "t")                                            # slot
-    s.poly([(x + 3, y), (x + 6, y), (x + 6, y + 2)], "l", closed=False)        # top lip
-    s.poly([(x + 3, y + 17), (x + 9, y + 17), (x + 11, y + 20)], "l", closed=False)
-    s.poly([(x, y + 17), (x + 4, y + 20), (x + 30, y + 20), (x + 36, y + 24), (x + 10, y + 24), (x + 4, y + 20)], "l")
-    for i in range(5):
-        s.circle(x + 12 + i * 4.6, y + 22, 0.45, "t")
-    s.line(x + 6, y + 1, x + 20, y + 1, "t")
-    s.text(x + 21, y + 1.6, ROOF["tile"]["detail"], 1.7, bold=True)
-
-
-def detail_kliplok(s, x, y):
-    s.poly([(x, y + 6), (x + 18, y), (x + 22, y + 2), (x + 4, y + 8)], "l")             # rail clamp top
-    s.poly([(x, y + 6), (x, y + 9), (x + 4, y + 11), (x + 4, y + 8)], "l")
-    s.poly([(x + 22, y + 2), (x + 22, y + 5), (x + 4, y + 11)], "l", closed=False)
-    s.poly([(x + 5, y + 10), (x + 14, y + 7), (x + 14, y + 19), (x + 5, y + 22)], "l")   # body plate
-    s.circle(x + 9.5, y + 14.5, 1.6, "l")
-    s.circle(x + 9.5, y + 14.5, 0.7, "t")
-    s.poly([(x + 14, y + 12), (x + 17, y + 11), (x + 17, y + 14), (x + 14, y + 15)], "l")  # bolt head
-    s.path(f"M{x + 6},{y + 22} c-2,1 -3,4 -1,6 M{x + 12},{y + 20} c2,1 3,4 1,6", "l")       # legs
-    s.line(x + 19, y + 12, x + 26, y + 12, "t")
-    s.text(x + 27, y + 12.6, ROOF["metal_deck"]["detail"], 1.7, bold=True)
-
-
-def section_aa(s, rt, cx, cy, r):
-    ang = -18 if rt == "tile" else -7
-
-    def body():
-        s.add(f'<g transform="translate({cx} {cy + (4 if rt == "tile" else 8)}) rotate({ang})">')
-        s.rect(-14, -11, 60, 3, "w")                          # PV module
-        s.rect(-48, -11, 31, 3, "w")
-        s.poly([(-17, -12), (-14, -12), (-14, -8), (-17, -8)], "g")   # clamp
-        s.rect(-48, -8, 96, 2.4, "w")                         # rail
-        if rt == "tile":
-            xbox(s, -10, -5.6, 2.2, 2.2)                       # tile hook
-            s.line(-12, -3.4, 30, -3.4, "t")
-            s.poly([(-10, -3.4), (-10, -1.2), (2, -1.2)], "t", closed=False)
-            for bx in (-30, -12, 8, 28):
-                xbox(s, bx, -1.2, 3, 3)                        # battens
-            s.rect(-48, 1.8, 96, 6, "t")                       # top chord truss
-            labels = [(-14, -14, "CLAMP"), (-6, -8.6, "PV MODULE"), (14, -5.6, "ALUMINIUM RAIL"),
-                      (2, -2.2, "TILE HOOK"), (-26, 0.8, "BATTEN"), (-12, 6.5, "TOP CHORD TRUSS")]
-        else:
-            xbox(s, -10, -5.6, 2.2, 1.6)
-            s.rect(-48, -4, 96, 1.6, "w")                      # metal deck
-            s.line(-48, -0.6, 48, -0.6, "t")
-            labels = [(-14, -14, "CLAMP"), (-6, -8.6, "PV MODULE"), (-6, -5.9, "ALUMINIUM RAIL"),
-                      (-4, 1.6, "METAL DECK")]
-        for lx, ly, t in labels:
-            s.text(lx, ly, t, 1.35, bold=True)
-        s.line(-14, -13.6, -15.5, -10, "t")
-        s.add("</g>")
-
-    clip_circle(s, "aa", cx, cy, r, body)
-    rafter_view(s, rt, cx, cy, r)
-
-
-def rafter_view(s, rt, cx, cy, r):
-    """Whole-rafter side view beside section A-A, drawn like the human sheets: module above the
-    rail, hooks along the rail, roof line(s) below, and the enlarged spot circled."""
-    tile = rt == "tile"
-    x0 = cx + r + 10
-    ang = -20 if tile else -3
-    L = 60 if tile else 56
-    y0 = cy + (19 if tile else 1)
-    ca, sa = math.cos(math.radians(ang)), math.sin(math.radians(ang))
-
-    def g(u, v):   # local (along slope, across slope) -> sheet
-        return x0 + u * ca - v * sa, y0 + u * sa + v * ca
-
-    s.add(f'<g transform="translate({x0:.2f} {y0:.2f}) rotate({ang})">')
-    if tile:
-        s.line(0, 0, L, 0, "l")                                   # top chord truss
-        for u in (0, L):
-            s.line(u, -1.4, u, 1.4, "l")
-        s.line(0, -5.4, L, -5.4, "t")                             # tile line
-        s.line(0, -6.1, L, -6.1, "k")                             # aluminium rail
-        for u in (0, L):
-            s.line(u, -7.4, u, -4.8, "l")
-        hooks = [L * (i + 0.5) / 9 for i in range(9)]
-        for u in hooks:                                            # tile hooks across the rail
-            s.rect(u - 0.5, -6.9, 1.0, 1.6, "w")
-            s.line(u - 0.5, -6.9, u + 1.6, -6.9, "t")
-        s.rect(L * 0.07, -9.3, L * 0.81, 1.3, "w")                # PV modules
-        spot = hooks[1]
-    else:
-        s.line(0, 0, L, 0, "l")                                    # metal deck (double line)
-        s.line(2, 0.55, L - 6, 0.55, "l")
-        hooks = [L * 0.24, L * 0.73]
-        for u in hooks:                                            # klip-lok hooks
-            s.poly([(u - 0.7, -2.6), (u - 0.7, -1.4), (u + 0.1, -1.4)], "t", closed=False)
-            s.rect(u - 0.1, -1.6, 1.0, 1.6, "w")
-            s.circle(u + 0.4, -0.5, 0.25, "t")
-        s.rect(L * 0.11, -4.0, L * 0.86, 1.4, "w")                # PV modules
-        spot = hooks[0]
-    s.add("</g>")
-    sx, sy = g(spot, -4.5 if tile else -1.8)
-    sr = 6.0 if tile else 4.8
-    s.circle(sx, sy, sr, "t")
-    s.line(cx + r * math.cos(math.radians(-15)), cy + r * math.sin(math.radians(-15)),
-           sx - sr * 0.85, sy - sr * 0.5, "t")
-    if tile:   # arrow up to a hook, label below
-        hx, hy = g(hooks[6], -5.0)
-        s.line(hx, hy + 1.2, hx, hy + 10, "t")
-        s.add(f'<polygon points="{hx:.2f},{hy + 0.6:.2f} {hx - 0.6:.2f},{hy + 2.2:.2f} '
-              f'{hx + 0.6:.2f},{hy + 2.2:.2f}" fill="#000"/>')
-        s.text(hx, hy + 12.2, "SEE DETAIL 'A'", 1.3, "middle", True)
-
-
-def roof_profile(s, rt, cx, cy, r, y):
-    if rt == "tile":
-        x = cx - r
-        d = f"M{x},{y}"
-        while x < cx + r:
-            d += f" q3,-3.2 6,0"
-            x += 6
-        s.path(d, "l")
-        s.line(cx - r, y + 1.5, cx + r, y + 1.5, "t")
-        s.text(cx, y + 5, "ROOF TILES", 1.4, "middle", True)
-    else:
-        x = cx - r
-        d = f"M{x},{y}"
-        while x < cx + r:
-            d += " h4 l1.4,-3 h2.4 l1.4,3 h4"
-            x += 13.2
-        s.path(d, "l")
-        s.line(cx - r, y + 1.2, cx + r, y + 1.2, "t")
-        s.text(cx, y + 5, "METAL DECK", 1.4, "middle", True)
-
-
-def section_bb(s, rt, cx1, cx2, cy, r):
-    def mid():
-        s.rect(cx1 - r, cy - 10, r - 2.2, 4, "w")
-        s.rect(cx1 + 2.2, cy - 10, r, 4, "w")
-        s.rect(cx1 - 2.6, cy - 11.2, 5.2, 1.2, "g")            # mid clamp cap
-        s.rect(cx1 - 0.7, cy - 10, 1.4, 4, "g")                # bolt
-        s.rect(cx1 - r, cy - 6, 2 * r, 6, "w")                 # rail
-        s.text(cx1 - 14, cy - 7.4, "PV MODULE", 1.35, "middle", True)
-        s.text(cx1 + 14, cy - 7.4, "PV MODULE", 1.35, "middle", True)
-        s.text(cx1, cy - 2.2, "ALUMINIUM RAIL", 1.35, "middle", True)
-        roof_profile(s, rt, cx1, cy, r, cy + 7)
-
-    def end():
-        s.rect(cx2 - r, cy - 10, r + 6, 4, "w")
-        s.poly([(cx2 + 6, cy - 11.4), (cx2 + 9, cy - 11.4), (cx2 + 9, cy - 6), (cx2 + 6, cy - 6)], "g")  # end clamp
-        s.rect(cx2 + 7, cy - 12.6, 1, 1.2, "g")
-        s.rect(cx2 - r, cy - 6, r + 12, 6, "w")                # rail ends past the module
-        s.rect(cx2 + 1, cy - 5, 4, 8, "w")                     # hook upright on the rail face
-        s.rect(cx2 + 2.5, cy - 4, 1, 4, "t")
-        s.line(cx2 + 3, cy + 3, cx2 + 3, cy + 6.5, "l")
-        s.text(cx2 - 10, cy - 7.4, "PV MODULE", 1.35, "middle", True)
-        s.text(cx2 - 12, cy - 2.2, "ALUMINIUM RAIL", 1.35, "middle", True)
-        roof_profile(s, rt, cx2, cy, r, cy + 7)
-
-    clip_circle(s, "bb1", cx1, cy, r, mid)
-    clip_circle(s, "bb2", cx2, cy, r, end)
-
-
-def rail_strip(s, rt, x1, x2, y):
-    """Section B-B: the long view of one rail row, like the human sheets: modules with clamps on
-    top, the rail, hooks under the rail, roof (tile scallops or metal-deck ribs) on a base strip."""
-    w = x2 - x1
-    mx1, mx2 = x1 + 1.5, x2 - 1.5
-    s.rect(mx1, y, mx2 - mx1, 0.7, "w")                            # PV modules
-    n_mod = 5
-    for i in range(1, n_mod):                                      # mid clamps at module joints
-        jx = mx1 + i * (mx2 - mx1) / n_mod
-        s.line(jx, y, jx, y + 0.7, "t")
-        s.path(f"M{jx - 0.5:.2f},{y - 0.35:.2f} L{jx:.2f},{y + 0.15:.2f} L{jx + 0.5:.2f},{y - 0.35:.2f}", "t")
-    for ex, d in ((mx1, 1), (mx2, -1)):                            # end clamps
-        s.poly([(ex, y + 0.7), (ex, y - 0.35), (ex + d * 0.5, y - 0.35)], "t", closed=False)
-    s.rect(x1, y + 0.9, w, 1.0, "w")                               # aluminium rail
-    base = y + 3.6
-    hooks = [x1 + 3 + i * (w - 6) / 4 for i in range(5)]
-    for hx in hooks:                                               # tile / klip-lok hooks
-        s.rect(hx - 0.45, y + 1.9, 0.9, base - y - 1.9, "w")
-        s.line(hx, y + 2.3, hx, base - 0.4, "t")
-    if rt == "tile":
-        d = f"M{x1 - 1.5:.2f},{base:.2f}"
-        n = int((w + 3) / 2.2)
-        step = (w + 3) / n
-        for _ in range(n):                                         # roof tile scallops
-            d += f" q{step / 2:.2f},-1.1 {step:.2f},0"
-        s.path(d, "t")
-    else:
-        bx = x1
-        while bx <= x2:                                            # metal deck ribs
-            s.path(f"M{bx - 0.35:.2f},{base:.2f} v-0.5 q0.35,-0.5 0.7,0 v0.5", "t")
-            bx += 3.2
-    s.rect(x1 - 1.5, base, w + 3, 1.7, "l")                        # roof base strip
-
-
-def legend(s, rt, x, y):
-    s.text(x, y, "NOTE :", 1.9, bold=True, under=True)
-    yy = y + 7
-    s.rect(x, yy - 3, 9, 4.4, "w")
-    s.poly([(x, yy - 3), (x + 3.5, yy - 0.8), (x, yy + 1.4)], "t", closed=False)
-    s.text(x + 18, yy, "PV MODULE", 1.9, bold=True)
-    yy += 8.5
-    s.circle(x + 4.5, yy - 0.8, 1.2, "t")
-    s.text(x + 18, yy, ROOF[rt]["hook"], 1.9, bold=True)
-    yy += 8.5
-    s.line(x, yy - 0.8, x + 9, yy - 0.8, "l")
-    s.text(x + 18, yy, "ALUMINIUM RAIL", 1.9, bold=True)
+def mounting_details(roof_type):
+    """Original A3 CAD linework only, excluding the project layout and title block."""
+    assets = {"tile": "pe_tile.svg", "metal_deck": "pe_metal_deck.svg"}
+    return Path(__file__).with_name(assets[roof_type]).read_text(encoding="utf-8")
 
 
 # --- title column ----------------------------------------------------------------------
@@ -679,18 +460,10 @@ def render_pe(pe):
     if exp not in (None, "") and int(num(exp, -1)) != n:
         pe["problems"].append(f"Layout shows {n} modules but expected_modules is {exp}.")
 
-    for name, fn in (("detail", lambda: (detail_tile_hook if rt == "tile" else detail_kliplok)(s, 258, 15)),
-                     ("section A-A", lambda: section_aa(s, rt, 238, 92, 31)),
-                     ("section B-B", lambda: section_bb(s, rt, 238, 309, 168, 29)),
-                     ("rail strip", lambda: rail_strip(s, rt, 234, 314, 222)),
-                     ("legend", lambda: legend(s, rt, 296, 248))):
-        try:
-            fn()
-        except Exception as e:
-            pe["problems"].append(f"{name} could not be drawn ({e}).")
-    s.text(275, 50, "DETAIL 'A'", 2.8, "middle", True, under=True)
-    s.text(275, 131, "SECTION  'A - A'", 2.8, "middle", True, under=True)
-    s.text(275, 233, "SECTION  'B - B'", 2.8, "middle", True, under=True)
+    try:
+        s.add(mounting_details(rt))
+    except OSError as e:
+        pe["problems"].append(f"Mounting details could not be loaded ({e}).")
 
     try:
         title_column(s, pe, n, tx, 404 - tx)
