@@ -10,7 +10,7 @@ const path = require('path');
 
 const DEFAULTS = {
   python: 'python',
-  baseUrl: 'https://vectide.cn/v1', model: 'deepseek-v4.1-flash', apiKey: '',
+  baseUrl: 'https://api.lingsuan.si/v1', model: 'gpt-6.1-terra', apiKey: '',
   eapiBase: 'https://e-api.up.railway.app', eapiKey: '', uploaderName: '',
   peBase: 'https://api.lingsuan.si/v1', peModel: 'gpt-6.1-terra', peEffort: 'medium', peKey: '',
 };
@@ -68,6 +68,21 @@ class SettingsStore {
     return out;
   }
 
+  raw() {
+    return { ...this.data };
+  }
+
+  clearKeys(keys) {
+    let changed = false;
+    for (const k of keys || []) {
+      if (k in this.data) {
+        delete this.data[k];
+        changed = true;
+      }
+    }
+    return changed ? this.write() : { ok: true, savedAt: new Date().toISOString() };
+  }
+
   // Store exactly what the user typed.
   set(patch) {
     for (const k of FIELDS) {
@@ -94,4 +109,4 @@ class SettingsStore {
   }
 }
 
-module.exports = { SettingsStore, FIELDS };
+module.exports = { SettingsStore, FIELDS, DEFAULTS };

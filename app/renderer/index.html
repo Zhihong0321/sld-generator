@@ -13,7 +13,9 @@
   <button class="nav active" data-view="invoices">Invoices</button>
   <button class="nav" data-view="new">New SLD</button>
   <button class="nav" data-view="history">History</button>
+  <button class="nav" data-view="usage">Usage</button>
   <button class="nav" data-view="settings">Settings</button>
+  <button class="navvault" id="navVault" type="button" hidden><span class="dot"></span><span class="nu-text"><b>CREDENTIALS LOCKED</b><small>Click to unlock</small></span></button>
   <button class="navupdate" id="navUpdate" type="button" hidden><span class="dot"></span><span class="nu-text"><b id="navUpdateTitle">UPDATE</b><small id="navUpdateSub"></small></span></button>
   <div class="foot" id="engineStatus"></div>
 </nav>
@@ -144,15 +146,43 @@
     </div>
   </section>
 
+  <!-- USAGE -->
+  <section id="view-usage" class="view">
+    <div class="usage-wrap">
+      <div class="row between" style="margin-bottom:14px">
+        <h1 style="margin:0">Usage</h1>
+        <div class="row" style="margin:0">
+          <select id="usageDays" style="width:auto">
+            <option value="7">Last 7 days</option>
+            <option value="30" selected>Last 30 days</option>
+            <option value="90">Last 90 days</option>
+            <option value="0">All time</option>
+          </select>
+          <button id="refreshUsage" class="ghost">Refresh</button>
+        </div>
+      </div>
+      <div id="usageStatus" style="margin-bottom:12px"></div>
+      <div id="usageStats" class="stat-grid"></div>
+      <div class="card"><h2>By user</h2><div id="usageUsers" style="margin-top:10px"></div></div>
+      <div class="card"><h2>Recent activity</h2><div id="usageRecent" style="margin-top:10px"></div></div>
+    </div>
+  </section>
+
   <!-- SETTINGS -->
   <section id="view-settings" class="view">
     <div class="narrow">
       <h1>Settings</h1>
+      <div class="card" id="vaultCard">
+        <div class="row between">
+          <h2>Company credentials</h2>
+          <span id="vaultBadge" class="badge b-none">Checking…</span>
+        </div>
+        <div id="vaultBody" style="margin-top:10px"></div>
+      </div>
       <div class="card">
-        <h2>AI (OpenAI-compatible API)</h2>
-        <label class="field"><span class="lbl">Base URL</span><input id="sBase"></label>
-        <label class="field"><span class="lbl">Model</span><input id="sModel"></label>
-        <label class="field"><span class="lbl">API key</span><input id="sKey" type="text" spellcheck="false" autocomplete="off" placeholder="paste the key here"></label>
+        <h2>Profile &amp; Engine</h2>
+        <label class="field" style="margin-top:10px"><span class="lbl">Your name (shown as "uploaded by")</span><input id="sUploader"></label>
+        <label class="field"><span class="lbl">Python command</span><input id="sPython"></label>
       </div>
       <div class="card">
         <h2>Updates</h2>
@@ -166,30 +196,64 @@
         </div>
         <p class="muted" style="font-size:12px">Updates come from GitHub (branch main). The app also checks on start and every 6 hours. Your projects, drawings and library entries are kept.</p>
       </div>
-      <div class="card">
-        <h2>Invoices API (e-api)</h2>
-        <label class="field" style="margin-top:10px"><span class="lbl">Base URL</span><input id="sEapiBase"></label>
+      <details class="card" id="manualCreds">
+        <summary><div class="row between" style="display:inline-flex;width:calc(100% - 18px)"><h2>Manual API credentials / overrides</h2><span id="overrideBadge" class="badge b-warn" hidden>Overrides active</span></div></summary>
+        <p class="muted" id="manualHint" style="margin:6px 0 12px;font-size:12px">When the company vault is unlocked, company credentials are used automatically. Fields below are only used when the vault is locked or no vault is bundled.</p>
+        <div id="overrideBar" class="row" style="margin:0 0 12px" hidden>
+          <button id="clearOverrides" type="button" class="ghost">Clear all manual overrides</button>
+        </div>
+        <h3 class="subhead">AI (OpenAI-compatible API)</h3>
+        <label class="field"><span class="lbl">Base URL</span><input id="sBase"></label>
+        <label class="field"><span class="lbl">Model</span><input id="sModel"></label>
+        <label class="field"><span class="lbl">API key</span><input id="sKey" type="text" spellcheck="false" autocomplete="off" placeholder="paste the key here"></label>
+        <h3 class="subhead" style="margin-top:14px">Invoices API (e-api)</h3>
+        <label class="field"><span class="lbl">Base URL</span><input id="sEapiBase"></label>
         <label class="field"><span class="lbl">API key</span><input id="sEapiKey" type="text" spellcheck="false" autocomplete="off" placeholder="paste the key here"></label>
-        <label class="field"><span class="lbl">Your name (shown as "uploaded by")</span><input id="sUploader"></label>
-      </div>
-      <div class="card">
-        <h2>PE drawing AI (reads the roof PV drawing)</h2>
-        <label class="field" style="margin-top:10px"><span class="lbl">Base URL (OpenAI Responses API)</span><input id="sPeBase"></label>
+        <h3 class="subhead" style="margin-top:14px">PE drawing AI (reads the roof PV drawing)</h3>
+        <label class="field"><span class="lbl">Base URL (OpenAI Responses API)</span><input id="sPeBase"></label>
         <div class="grid2">
           <label class="field"><span class="lbl">Model</span><input id="sPeModel"></label>
-          <label class="field"><span class="lbl">Reasoning effort</span><select id="sPeEffort"><option>low</option><option>medium</option><option>high</option></select></label>
+          <label class="field"><span class="lbl">Reasoning effort</span><select id="sPeEffort"><option value="">Use company / default (medium)</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select></label>
         </div>
         <label class="field"><span class="lbl">API key</span><input id="sPeKey" type="text" spellcheck="false" autocomplete="off" placeholder="paste the key here"></label>
-      </div>
-      <div class="card">
-        <h2>Engine</h2>
-        <label class="field"><span class="lbl">Python command</span><input id="sPython"></label>
-      </div>
+      </details>
       <div class="row savebar"><button id="saveSettings" class="primary">Save</button><span id="sStatus"></span></div>
       <p class="muted" id="sFile" style="font-size:12px"></p>
     </div>
   </section>
 </main>
+
+<div id="vaultOverlay" class="vault-overlay" hidden>
+  <div class="vault-dialog" role="dialog" aria-modal="true" aria-labelledby="vaultTitle">
+    <div class="vault-head">
+      <img src="../assets/eternalgy-logo-white.png" alt="Eternalgy">
+      <div class="app-name">SLD <span>Studio</span></div>
+    </div>
+    <div class="vault-inner">
+      <h1 id="vaultTitle" style="margin-bottom:4px">Unlock SLD Studio</h1>
+      <p class="muted" style="margin:0 0 12px">Enter the company password to unlock all API credentials.</p>
+      <div id="vaultReason" class="issue warning" hidden></div>
+      <form id="vaultForm" autocomplete="off">
+        <label class="field" id="vaultNameWrap">
+          <span class="lbl">Your name (for usage &amp; uploads)</span>
+          <input id="vaultUserName" type="text" autocomplete="off" placeholder="e.g. Aiman">
+        </label>
+        <label class="field">
+          <span class="lbl">Company password</span>
+          <input id="vaultPass" type="password" autocomplete="off" placeholder="Enter password" required>
+        </label>
+        <label class="check" id="vaultRememberWrap" style="margin-top:4px">
+          <input type="checkbox" id="vaultRemember" checked> Remember on this computer
+        </label>
+        <div id="vaultErr" class="issue error" style="margin-top:10px" hidden></div>
+        <div class="row" style="margin-top:14px">
+          <button id="vaultSubmit" type="submit" class="primary" style="flex:1">Unlock</button>
+          <button id="vaultSkip" type="button" class="ghost">Continue without unlocking</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
 
 <script src="app.js"></script>
 </body>

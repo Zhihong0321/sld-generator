@@ -3,22 +3,25 @@
 // Rule: every handler returns a result object; nothing throws to the UI, and a problem
 // is reported next to the output instead of hiding it.
 
-const { app, BrowserWindow, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
 const { Updater, REPO_URL } = require('./updater');
 const { InvoiceApi } = require('./invoices');
 const pe = require('./pe');
-const { SettingsStore } = require('./settings-store');
+const { SettingsStore, FIELDS, DEFAULTS } = require('./settings-store');
+const { VaultManager, VAULT_FIELDS } = require('./vault');
+const { UsageTracker } = require('./usage');
 
 const ROOT = path.resolve(__dirname, '..');            // repo root (holds sldgen/, library/, projects/, output/)
 const PROJECTS = path.join(ROOT, 'projects');
 const OUTPUT = path.join(ROOT, 'output');
 const TEMPLATE = path.join(ROOT, 'templates', 'project.json');
+const VAULT_FILE = path.join(__dirname, 'credentials.vault.json');
 const VAULT = 'D:\\Tools\\my-vault\\vault.json';
 const VAULT_ENTRY = 'VECTIDE_DEEPSEEK_KEY';
-const DEFAULT_MODELS = ['deepseek-v4.1-flash', 'deepseek-v4-flash-0731'];
+const DEFAULT_MODELS = ['gpt-6.1-terra'];
 const PE_VAULT_ENTRY = 'LINGSUAN_API_KEY';   // optional fallback for the PE drawing AI key
 
 // ---------- settings ----------
@@ -41,21 +44,55 @@ function vaultLlm(name = VAULT_ENTRY) {
   return e ? { baseUrl: String(e.baseUrl || ''), apiKey: String(e.secret || '') } : { baseUrl: '', apiKey: '' };
 }
 
-// One store, loaded once at start (see settings-store.js). The app uses only what is stored.
+// One store, loaded once at start (see settings-store.js).
+// Precedence: manual override in settings.json > unlocked company vault > DEFAULTS.
 let store = null;
+let vaultMgr = null;
+
+function getVault() {
+  if (!vaultMgr) {
+    vaultMgr = new VaultManager({ vaultFile: VAULT_FILE, userDataDir: app.getPath('userData'), safeStorage });
+  }
+  return vaultMgr;
+}
+
 function getStore() {
   if (!store) {
     store = new SettingsStore(app.getPath('userData'));
-    // First run on a PC with the vault: fill keys that were never set, once. After that,
-    // only what the user types counts.
-    store.seed({ apiKey: vaultLlm().apiKey, peKey: vaultLlm(PE_VAULT_ENTRY).apiKey });
+    // First run on a PC with the legacy local vault (when no bundled company vault exists):
+    // fill keys that were never set, once. Never shadow the bundled company vault.
+    if (!fs.existsSync(VAULT_FILE)) {
+      store.seed({ apiKey: vaultLlm().apiKey, peKey: vaultLlm(PE_VAULT_ENTRY).apiKey });
+    }
   }
   return store;
 }
 
 function getSettings() {
-  const s = getStore().get();
-  return { ...s, uploaderName: s.uploaderName || require('os').userInfo().username || 'SLD Studio' };
+  const raw = getStore().raw();
+  const v = vaultMgr ? vaultMgr.getCredentials() : {};
+  const out = {};
+  for (const k of FIELDS) {
+    if (typeof v[k] === 'string' && v[k].trim() !== '') out[k] = v[k].trim();
+    else if (typeof raw[k] === 'string' && raw[k].trim() !== '') out[k] = raw[k].trim();
+    else out[k] = DEFAULTS[k];
+  }
+  out.uploaderName = out.uploaderName || require('os').userInfo().username || 'SLD Studio';
+  return out;
+}
+
+let usage = null;
+function getUsage() {
+  if (!usage) {
+    let ver = '';
+    try { ver = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version || ''; } catch { /* ignore */ }
+    usage = new UsageTracker({
+      getConfig: () => { const s = getSettings(); return { base: s.eapiBase, key: s.eapiKey, userName: s.uploaderName }; },
+      userDataDir: app.getPath('userData'),
+      appVersion: ver,
+    });
+  }
+  return usage;
 }
 
 // ---------- python engine ----------
@@ -171,6 +208,15 @@ ipcMain.handle('generate', async (_e, form) => {
     const check = await runSldgen(['check', projFile, '--json']);
     const checkResult = check.data?.result || 'error';
     if (checkResult === 'incomplete') {
+      getUsage().record({
+        action: 'sld_generate',
+        invoice_number: str(form?.invoice_number) || null,
+        drawing_no: dn,
+        revision: rev,
+        result: 'incomplete',
+        module_count: num(form?.qty, null),
+        meta: { phase: num(form?.phase, null), module: str(form?.module), inverter: str(form?.inverter), force: Boolean(form?.force) },
+      });
       return { ok: false, result: 'incomplete', problems: check.data.problems || [], notes, projectFile: projFile };
     }
     // Always produce a drawing. A failed design check gives a watermarked
@@ -192,8 +238,20 @@ ipcMain.handle('generate', async (_e, form) => {
       fs.mkdirSync(outDir, { recursive: true });
       fs.writeFileSync(path.join(outDir, `${dn}_Rev${rev}_job.json`), JSON.stringify(record, null, 2), 'utf8');
     } catch (e) { log.push(`Could not save job record: ${e.message}`); }
+    getUsage().record({
+      action: 'sld_generate',
+      invoice_number: record.invoice_number,
+      drawing_no: dn,
+      revision: rev,
+      result: record.result,
+      kwp: record.summary?.p_dc_kwp,
+      kwac: record.summary?.p_ac_kw,
+      module_count: num(form?.qty, null),
+      meta: { phase: num(form?.phase, null), module: str(form?.module), inverter: str(form?.inverter), force: Boolean(form?.force) },
+    });
     return { ok: true, ...record, log };
   } catch (e) {
+    getUsage().record({ action: 'sld_generate', invoice_number: str(form?.invoice_number) || null, result: 'error', module_count: num(form?.qty, null) });
     return { ok: false, result: 'error', error: String(e?.message || e), log };
   }
 });
@@ -250,8 +308,49 @@ ipcMain.handle('read-text', async (_e, p) => {
   try { return { ok: true, text: fs.readFileSync(p, 'utf8') }; } catch (e) { return { ok: false, error: e.message, text: '' }; }
 });
 
-ipcMain.handle('settings:get', async () => ({ ...getSettings(), file: getStore().file, problem: getStore().problem }));
+ipcMain.handle('settings:get', async () => {
+  const raw = getStore().raw();
+  const overrides = {};
+  for (const k of VAULT_FIELDS) {
+    overrides[k] = typeof raw[k] === 'string' ? raw[k] : '';
+  }
+  const hasOverrides = VAULT_FIELDS.some((k) => Boolean(overrides[k]));
+  const general = {
+    python: typeof raw.python === 'string' && raw.python.trim() ? raw.python.trim() : DEFAULTS.python,
+    uploaderName: typeof raw.uploaderName === 'string' ? raw.uploaderName : '',
+  };
+  return {
+    general,
+    overrides,
+    defaults: DEFAULTS,
+    hasOverrides,
+    file: getStore().file,
+    problem: getStore().problem,
+    vault: getVault().status(),
+  };
+});
 ipcMain.handle('settings:save', async (_e, patch) => getStore().set(patch || {}));
+ipcMain.handle('settings:clearOverrides', async () => getStore().clearKeys(VAULT_FIELDS));
+ipcMain.handle('vault:status', async () => getVault().status());
+ipcMain.handle('vault:unlock', async (_e, a) => {
+  const r = await getVault().unlock(a?.password || '', { remember: a?.remember !== false });
+  if (r.ok) {
+    getStore().clearKeys(VAULT_FIELDS);
+    if (typeof a?.userName === 'string' && a.userName.trim()) {
+      getStore().set({ uploaderName: a.userName.trim() });
+    }
+    getUsage().flush().catch(() => {});
+  }
+  return r;
+});
+ipcMain.handle('vault:lock', async () => getVault().lock());
+ipcMain.handle('usage:summary', async (_e, a) => {
+  if (!getSettings().eapiKey && getVault().isLocked()) {
+    return { ok: false, locked: true, error: 'Credentials are locked. Enter the company password to unlock.' };
+  }
+  await getUsage().flush().catch(() => {});
+  return getUsage().fetchSummary({ days: a?.days ?? 30 });
+});
 
 // ---------- invoices (e-api) ----------
 const invoices = new InvoiceApi(() => { const s = getSettings(); return { base: s.eapiBase, key: s.eapiKey }; });
@@ -338,9 +437,29 @@ function invoiceToForm(d, lib) {
   return { form, notes, missing, complete: missing.length === 0 };
 }
 
-ipcMain.handle('inv:search', (_e, args) => invoices.search(args || {}));
-ipcMain.handle('inv:upload', (_e, a) => invoices.uploadSld({ ...(a || {}), uploader: getSettings().uploaderName }));
+ipcMain.handle('inv:search', (_e, args) => {
+  if (!getSettings().eapiKey && getVault().isLocked()) {
+    return { ok: false, locked: true, error: 'Credentials are locked. Enter the company password to unlock.' };
+  }
+  return invoices.search(args || {});
+});
+ipcMain.handle('inv:upload', async (_e, a) => {
+  if (!getSettings().eapiKey && getVault().isLocked()) {
+    return { ok: false, locked: true, error: 'Credentials are locked. Enter the company password to unlock.' };
+  }
+  const res = await invoices.uploadSld({ ...(a || {}), uploader: getSettings().uploaderName });
+  getUsage().record({
+    action: 'sld_upload',
+    invoice_number: a?.invoiceNumber || null,
+    result: res?.ok ? 'ok' : 'error',
+    meta: { kind: a?.kind || null },
+  });
+  return res;
+});
 ipcMain.handle('inv:detail', async (_e, id, hint) => {
+  if (!getSettings().eapiKey && getVault().isLocked()) {
+    return { ok: false, locked: true, error: 'Credentials are locked. Enter the company password to unlock.' };
+  }
   const d = await invoices.detail(id, hint || {});
   if (!d.ok) return d;
   const lib = (await runSldgen(['library', '--json'])).data || {};
@@ -390,9 +509,12 @@ function extractJson(text) {
 
 ipcMain.handle('llm:parse', async (_e, text) => {
   const s = getSettings();
-  if (!s.apiKey) return { ok: false, error: 'No AI API key: type it in Settings → AI → API key.' };
+  if (!s.apiKey) {
+    if (getVault().isLocked()) return { ok: false, locked: true, error: 'Credentials are locked. Enter the company password to unlock.' };
+    return { ok: false, error: 'No AI API key: type it in Settings → AI → API key.' };
+  }
   const lib = (await runSldgen(['library', '--json'])).data || {};
-  const models = [s.model, ...DEFAULT_MODELS.filter((m) => m !== s.model)];
+  const models = s.model ? [s.model] : DEFAULT_MODELS;
   const errors = [];
   for (const model of models) {
     try {
@@ -400,7 +522,7 @@ ipcMain.handle('llm:parse', async (_e, text) => {
       const timer = setTimeout(() => ctrl.abort(), 90000);
       const r = await fetch(s.baseUrl.replace(/\/+$/, '') + '/chat/completions', {
         method: 'POST', signal: ctrl.signal,
-        headers: { Authorization: `Bearer ${s.apiKey}`, 'Content-Type': 'application/json' },
+        headers: { Authorization: `Bearer ${s.apiKey}`, 'Content-Type': 'application/json', 'User-Agent': 'sld-studio' },
         body: JSON.stringify({
           model, temperature: 0, response_format: { type: 'json_object' },
           messages: [
@@ -412,7 +534,8 @@ ipcMain.handle('llm:parse', async (_e, text) => {
       clearTimeout(timer);
       const body = await r.text();
       if (!r.ok) { errors.push(`${model}: HTTP ${r.status} ${body.slice(0, 160)}`); continue; }
-      const content = JSON.parse(body)?.choices?.[0]?.message?.content;
+      const parsed = JSON.parse(body);
+      const content = parsed?.choices?.[0]?.message?.content;
       const fields = extractJson(content);
       if (!fields) { errors.push(`${model}: reply was not JSON`); continue; }
       // Drop keys that are not in the library instead of passing them on.
@@ -423,11 +546,13 @@ ipcMain.handle('llm:parse', async (_e, text) => {
           fields[k] = null;
         }
       }
+      getUsage().record({ action: 'ai_parse', result: 'ok', model, tokens: parsed?.usage?.total_tokens ?? null });
       return { ok: true, model, fields, notes, unmatched: Array.isArray(fields.unmatched) ? fields.unmatched.map(String) : [] };
     } catch (e) {
       errors.push(`${model}: ${e.name === 'AbortError' ? 'timed out' : e.message}`);
     }
   }
+  getUsage().record({ action: 'ai_parse', result: 'error', model: models[0] });
   return { ok: false, error: errors.join(' | ') };
 });
 
@@ -508,10 +633,16 @@ ipcMain.handle('pe:local', async (_e, inv) => {
 ipcMain.handle('pe:trace', async (_e, a) => {
   try {
     const s = getSettings();
+    if (!s.peKey && getVault().isLocked()) {
+      return { ok: false, locked: true, error: 'Credentials are locked. Enter the company password to unlock.' };
+    }
     const img = await peImage(a?.url);
     if (!img.ok) return { ok: false, error: img.error };
     const t = await pe.traceImage(img.dataUri, { base: s.peBase, model: s.peModel, key: s.peKey, effort: s.peEffort });
-    if (!t.ok) return { ok: false, error: t.error, raw: t.raw };
+    if (!t.ok) {
+      getUsage().record({ action: 'pe_trace', invoice_number: a?.invoiceNumber || null, drawing_no: peName(a?.invoiceNumber), result: 'error', model: s.peModel });
+      return { ok: false, error: t.error, raw: t.raw };
+    }
     const conv = pe.traceToLayout(t.trace);
     const aiRoof = ['tile', 'metal_deck'].includes(t.trace.roof_type) ? t.trace.roof_type : '';
     const file = pe.writePeProject(PROJECTS, {
@@ -521,6 +652,17 @@ ipcMain.handle('pe:trace', async (_e, a) => {
         stated_module_count: t.trace.stated_module_count ?? null, roof_type_ai: t.trace.roof_type || null },
     });
     const b = await peBuild(file);
+    getUsage().record({
+      action: 'pe_trace',
+      invoice_number: a?.invoiceNumber || null,
+      drawing_no: peName(a?.invoiceNumber),
+      result: b.ok ? (b.result || 'ok') : 'error',
+      kwp: b.kwp,
+      module_count: b.modules,
+      model: t.model,
+      tokens: t.tokens,
+      meta: { roof_type: b.roof_type, seconds: t.seconds },
+    });
     const notes = [...conv.notes, ...(Array.isArray(t.trace.notes) ? t.trace.notes.map(String) : [])];
     const stated = Number(t.trace.stated_module_count);
     if (Number.isFinite(stated) && stated > 0 && stated !== conv.count) {
@@ -541,7 +683,17 @@ ipcMain.handle('pe:build', async (_e, a) => {
     if (!fs.existsSync(file)) return { ok: false, error: 'Trace the PV drawing first.' };
     pe.writePeProject(PROJECTS, { invoiceNumber: a.invoiceNumber, clientName: a.clientName, address: a.address,
       module: a.module, expected: a.expected ?? null, roofType: a.roofType, rotate: a.rotate });
-    return await peBuild(file);
+    const res = await peBuild(file);
+    getUsage().record({
+      action: 'pe_build',
+      invoice_number: a?.invoiceNumber || null,
+      drawing_no: peName(a?.invoiceNumber),
+      result: res.ok ? (res.result || 'ok') : 'error',
+      kwp: res.kwp,
+      module_count: res.modules,
+      meta: { roof_type: res.roof_type },
+    });
+    return res;
   } catch (e) {
     return { ok: false, error: String(e?.message || e) };
   }
@@ -569,6 +721,14 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', () => {
     if (mainWin && !mainWin.isDestroyed()) { if (mainWin.isMinimized()) mainWin.restore(); mainWin.focus(); }
   });
-  app.whenReady().then(() => { getStore(); createWindow(); });
+  app.whenReady().then(async () => {
+    getStore();
+    await getVault().init();
+    if (!getVault().isLocked() && getVault().status().unlocked) {
+      getStore().clearKeys(VAULT_FIELDS);
+    }
+    getUsage().record({ action: 'app_open', result: 'ok' });
+    createWindow();
+  });
 }
 app.on('window-all-closed', () => app.quit());

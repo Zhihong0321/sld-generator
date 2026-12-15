@@ -5,7 +5,10 @@
   "main": "main.js",
   "private": true,
   "scripts": {
-    "start": "electron ."
+    "start": "electron .",
+    "pack-vault": "node pack-vault.js",
+    "test:vault": "node test-vault.js",
+    "test:usage": "node test-usage.js"
   },
   "devDependencies": {
     "electron": "^45.4.1"

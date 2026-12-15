@@ -13,6 +13,7 @@ function show(view) {
   $$('.nav').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + view));
   if (view === 'history') loadHistory();
+  if (view === 'usage') loadUsage();
   if (view === 'settings') loadSettings();
 }
 
@@ -80,7 +81,15 @@ $('#aiBtn').addEventListener('click', async () => {
   const btn = $('#aiBtn'); btn.disabled = true; $('#aiStatus').textContent = 'Reading…'; $('#aiNotes').innerHTML = '';
   try {
     const r = await window.sld.parse(text);
-    if (!r.ok) { $('#aiStatus').textContent = 'AI failed: ' + r.error; return; }
+    if (!r.ok) {
+      if (r.locked) {
+        $('#aiStatus').innerHTML = `${esc(r.error)} <button type="button" class="secondary" id="aiUnlock" style="padding:3px 10px;margin-left:6px">Unlock</button>`;
+        $('#aiUnlock')?.addEventListener('click', () => openVaultModal());
+      } else {
+        $('#aiStatus').textContent = 'AI failed: ' + r.error;
+      }
+      return;
+    }
     clearMarks();
     const f = r.fields || {};
     if (f.phase) setField('phase', Number(f.phase) === 1 ? 1 : 3, true);
@@ -231,30 +240,207 @@ function drawHistory() {
 $('#histSearch').addEventListener('input', drawHistory);
 $('#refreshHist').addEventListener('click', loadHistory);
 
+// ---------- company vault ----------
+let VAULT = { exists: false, unlocked: false, remembered: false, canRemember: false, services: {} };
+
+function updateNavVault() {
+  const btn = $('#navVault');
+  if (btn) btn.hidden = !(VAULT.exists && !VAULT.unlocked);
+}
+
+async function openVaultModal(reason = null) {
+  const msg = reason ?? VAULT.reason;
+  const rEl = $('#vaultReason');
+  if (msg) { rEl.textContent = msg; rEl.hidden = false; }
+  else { rEl.textContent = ''; rEl.hidden = true; }
+  $('#vaultErr').hidden = true;
+  $('#vaultErr').textContent = '';
+  $('#vaultPass').value = '';
+  $('#vaultRememberWrap').hidden = !VAULT.canRemember;
+  $('#vaultRemember').checked = VAULT.canRemember;
+  let hasName = false;
+  try {
+    const s = await window.sld.getSettings();
+    hasName = Boolean(s?.general?.uploaderName && s.general.uploaderName.trim());
+  } catch { /* show field if unknown */ }
+  $('#vaultNameWrap').hidden = hasName;
+  if (!hasName) $('#vaultUserName').value = '';
+  $('#vaultOverlay').hidden = false;
+  setTimeout(() => (hasName ? $('#vaultPass') : $('#vaultUserName')).focus(), 20);
+}
+
+function closeVaultModal() {
+  $('#vaultOverlay').hidden = true;
+}
+
+async function initVault() {
+  try {
+    VAULT = await window.sld.vaultStatus();
+  } catch {
+    return;
+  }
+  updateNavVault();
+  if (VAULT.exists && !VAULT.unlocked) {
+    openVaultModal(VAULT.reason);
+  }
+}
+
+$('#navVault').addEventListener('click', () => openVaultModal());
+$('#vaultSkip').addEventListener('click', closeVaultModal);
+$('#vaultForm').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const pw = $('#vaultPass').value;
+  if (!pw) return;
+  const userName = $('#vaultNameWrap').hidden ? '' : $('#vaultUserName').value.trim();
+  const btn = $('#vaultSubmit');
+  btn.disabled = true;
+  btn.textContent = 'Unlocking…';
+  $('#vaultErr').hidden = true;
+  let r;
+  try {
+    r = await window.sld.vaultUnlock(pw, $('#vaultRemember').checked, userName);
+  } catch (e) {
+    r = { ok: false, error: e.message };
+  }
+  btn.disabled = false;
+  btn.textContent = 'Unlock';
+  if (!r.ok) {
+    $('#vaultErr').textContent = r.error || 'Could not unlock.';
+    $('#vaultErr').hidden = false;
+    $('#vaultPass').select();
+    return;
+  }
+  VAULT = r.status;
+  updateNavVault();
+  closeVaultModal();
+  if (settingsFilled) await loadSettings(true);
+});
+
 // ---------- settings ----------
-// The boxes show exactly what is stored. Typing stores it (no Save needed); Save stores all.
-const SETTING_FIELDS = {
+// General fields and manual API overrides are saved separately so editing uploaderName
+// or python never writes override keys that would shadow the company vault.
+const GENERAL_FIELDS = { sUploader: 'uploaderName', sPython: 'python' };
+const OVERRIDE_FIELDS = {
   sBase: 'baseUrl', sModel: 'model', sKey: 'apiKey', sEapiBase: 'eapiBase', sEapiKey: 'eapiKey',
-  sUploader: 'uploaderName', sPeBase: 'peBase', sPeModel: 'peModel', sPeEffort: 'peEffort', sPeKey: 'peKey', sPython: 'python',
+  sPeBase: 'peBase', sPeModel: 'peModel', sPeEffort: 'peEffort', sPeKey: 'peKey',
 };
 let settingsFilled = false;
 
-async function loadSettings() {
-  if (settingsFilled) return;               // fill once; after that the boxes are what you typed
-  const s = await window.sld.getSettings();
-  for (const [id, k] of Object.entries(SETTING_FIELDS)) {
-    const el = document.getElementById(id);
-    if (el) el.value = s[k] ?? '';
+function renderVaultCard(v) {
+  VAULT = v || { exists: false, unlocked: false };
+  updateNavVault();
+  const badge = $('#vaultBadge');
+  const body = $('#vaultBody');
+  if (v.problem) {
+    badge.className = 'badge b-bad';
+    badge.textContent = 'Error';
+    body.innerHTML = `<div class="issue error">${esc(v.problem)}</div>`;
+    return;
   }
+  if (!v.exists) {
+    badge.className = 'badge b-none';
+    badge.textContent = 'Not configured';
+    body.innerHTML = '<p class="muted" style="margin:0">No company vault file (<code>app/credentials.vault.json</code>) is bundled yet. Enter API credentials manually below, or run <code>node app/pack-vault.js</code> to pack one.</p>';
+    return;
+  }
+  const svc = v.services || {};
+  const svcRow = (label, ok, detail) =>
+    `<li class="${ok ? 'y' : 'n'}"><b>${esc(label)}</b>${detail ? ` <span class="muted">· ${esc(detail)}</span>` : ''}</li>`;
+
+  if (v.unlocked) {
+    badge.className = 'badge b-ok';
+    badge.textContent = 'Unlocked';
+    const meta = [
+      v.remembered ? 'Remembered on this computer' : 'Unlocked for this session only',
+      v.updatedAt ? `Vault updated ${day(v.updatedAt)}` : '',
+    ].filter(Boolean).join(' · ');
+    body.innerHTML = `
+      <p class="muted" style="margin:0">${esc(meta)}</p>
+      <ul class="vault-services">
+        ${svcRow('AI (LLM)', svc.ai?.configured, [svc.ai?.model, svc.ai?.baseUrl].filter(Boolean).join(' · '))}
+        ${svcRow('Invoices API (e-api)', svc.eapi?.configured, svc.eapi?.baseUrl)}
+        ${svcRow('PE drawing AI', svc.pe?.configured, [svc.pe?.model, svc.pe?.baseUrl].filter(Boolean).join(' · '))}
+      </ul>
+      <div class="row" style="margin-top:12px">
+        <button id="vaultLockBtn" type="button" class="ghost">Lock credentials</button>
+      </div>`;
+    $('#vaultLockBtn')?.addEventListener('click', async () => {
+      const r = await window.sld.vaultLock();
+      if (r?.ok) {
+        VAULT = r.status;
+        updateNavVault();
+        await loadSettings(true);
+      }
+    });
+  } else {
+    badge.className = 'badge b-warn';
+    badge.textContent = 'Locked';
+    body.innerHTML = `
+      ${v.reason ? `<div class="issue warning">${esc(v.reason)}</div>` : ''}
+      <p class="muted" style="margin:0">Enter the company password to unlock API keys for AI intake, Invoices API, and PE drawing AI.</p>
+      <ul class="vault-services">
+        ${svcRow('AI (LLM)', svc.ai?.configured, svc.ai?.configured ? 'included in vault' : 'not in vault')}
+        ${svcRow('Invoices API (e-api)', svc.eapi?.configured, svc.eapi?.configured ? 'included in vault' : 'not in vault')}
+        ${svcRow('PE drawing AI', svc.pe?.configured, svc.pe?.configured ? 'included in vault' : 'not in vault')}
+      </ul>
+      <div class="row" style="margin-top:12px">
+        <button id="vaultUnlockBtn" type="button" class="primary">Unlock with password</button>
+      </div>`;
+    $('#vaultUnlockBtn')?.addEventListener('click', () => openVaultModal());
+  }
+}
+
+async function loadSettings(force = false) {
+  if (settingsFilled && !force) return;
+  const s = await window.sld.getSettings();
+  const gen = s.general || {};
+  const ovr = s.overrides || {};
+  const def = s.defaults || {};
+  const v = s.vault || { exists: false };
+
+  renderVaultCard(v);
+
+  for (const [id, k] of Object.entries(GENERAL_FIELDS)) {
+    const el = document.getElementById(id);
+    if (el) el.value = gen[k] ?? '';
+  }
+
+  for (const [id, k] of Object.entries(OVERRIDE_FIELDS)) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    el.disabled = Boolean(v.unlocked);
+    if (v.exists) {
+      el.value = ovr[k] ?? '';
+      if (el.tagName === 'INPUT') {
+        if (k === 'apiKey' || k === 'eapiKey' || k === 'peKey') {
+          el.placeholder = v.unlocked ? 'Managed by company vault' : 'Managed by company vault (leave blank to use vault)';
+        } else {
+          el.placeholder = def[k] ? `Default / vault (${def[k]})` : 'Leave blank to use vault';
+        }
+      }
+    } else {
+      const val = ovr[k] !== '' && ovr[k] !== undefined ? ovr[k] : (def[k] ?? '');
+      el.value = val;
+      if (el.tagName === 'INPUT' && (k === 'apiKey' || k === 'eapiKey' || k === 'peKey')) {
+        el.placeholder = 'paste the key here';
+      }
+    }
+  }
+
+  $('#overrideBadge').hidden = !(!v.unlocked && v.exists && s.hasOverrides);
+  $('#overrideBar').hidden = !(!v.unlocked && v.exists && s.hasOverrides);
+  $('#manualHint').hidden = !v.exists;
+  if (!force) $('#manualCreds').open = !v.exists || (!v.unlocked && Boolean(s.hasOverrides));
+
   settingsFilled = true;
   $('#sFile').textContent = `Stored in ${s.file}`;
   if (s.problem) { $('#sStatus').className = 'issue warning'; $('#sStatus').textContent = s.problem; }
 }
 
-async function saveSettingsNow() {
+async function saveSettingsFields(fieldMap) {
   if (!settingsFilled) await loadSettings();
   const patch = {};
-  for (const [id, k] of Object.entries(SETTING_FIELDS)) {
+  for (const [id, k] of Object.entries(fieldMap)) {
     const el = document.getElementById(id);
     if (el) patch[k] = el.value;
   }
@@ -262,19 +448,138 @@ async function saveSettingsNow() {
   try { r = await window.sld.saveSettings(patch); } catch (e) { r = { ok: false, error: e.message }; }
   $('#sStatus').className = r.ok ? 'saved-ok' : 'issue error';
   $('#sStatus').textContent = r.ok ? `Saved ✓ ${new Date().toLocaleTimeString()}` : r.error;
+  if (r.ok && fieldMap === OVERRIDE_FIELDS && VAULT.exists && !VAULT.unlocked) {
+    const hasOvr = Object.keys(OVERRIDE_FIELDS).some((id) => Boolean(document.getElementById(id)?.value.trim()));
+    $('#overrideBadge').hidden = !hasOvr;
+    $('#overrideBar').hidden = !hasOvr;
+  }
   return r;
 }
 
-let saveTimer = null;
-for (const id of Object.keys(SETTING_FIELDS)) {
+let saveGenTimer = null;
+for (const id of Object.keys(GENERAL_FIELDS)) {
   const el = document.getElementById(id);
   if (!el) continue;
-  el.addEventListener('input', () => { clearTimeout(saveTimer); saveTimer = setTimeout(saveSettingsNow, 500); });
-  el.addEventListener('change', () => { clearTimeout(saveTimer); saveSettingsNow(); });
+  el.addEventListener('input', () => { clearTimeout(saveGenTimer); saveGenTimer = setTimeout(() => saveSettingsFields(GENERAL_FIELDS), 500); });
+  el.addEventListener('change', () => { clearTimeout(saveGenTimer); saveSettingsFields(GENERAL_FIELDS); });
 }
-$('#saveSettings').addEventListener('click', async () => { clearTimeout(saveTimer); await saveSettingsNow(); loadLibrary(); });
 
+let saveOvrTimer = null;
+for (const id of Object.keys(OVERRIDE_FIELDS)) {
+  const el = document.getElementById(id);
+  if (!el) continue;
+  el.addEventListener('input', () => { clearTimeout(saveOvrTimer); saveOvrTimer = setTimeout(() => saveSettingsFields(OVERRIDE_FIELDS), 500); });
+  el.addEventListener('change', () => { clearTimeout(saveOvrTimer); saveSettingsFields(OVERRIDE_FIELDS); });
+}
+
+$('#saveSettings').addEventListener('click', async () => {
+  clearTimeout(saveGenTimer);
+  clearTimeout(saveOvrTimer);
+  await saveSettingsFields({ ...GENERAL_FIELDS, ...OVERRIDE_FIELDS });
+  await loadSettings(true);
+  loadLibrary();
+});
+
+$('#clearOverrides').addEventListener('click', async () => {
+  clearTimeout(saveOvrTimer);
+  const r = await window.sld.clearOverrides();
+  if (r?.ok) {
+    $('#sStatus').className = 'saved-ok';
+    $('#sStatus').textContent = 'Manual overrides cleared ✓';
+    await loadSettings(true);
+  }
+});
+
+initVault();
 loadLibrary();
+
+// ---------- usage dashboard ----------
+const USAGE_LABELS = {
+  sld_generate: 'SLD generated',
+  pe_trace: 'PE traced',
+  pe_build: 'PE rebuilt',
+  ai_parse: 'AI intake',
+  sld_upload: 'SLD uploaded',
+  app_open: 'App opened',
+};
+
+async function loadUsage() {
+  const status = $('#usageStatus');
+  const days = Number($('#usageDays')?.value ?? 30);
+  status.innerHTML = '<p class="muted">Loading usage…</p>';
+  let r;
+  try {
+    r = await window.sld.usageSummary({ days });
+  } catch (e) {
+    r = { ok: false, error: e.message };
+  }
+  if (!r || !r.ok) {
+    status.innerHTML = r?.locked
+      ? `<div class="issue error">${esc(r.error)} <button class="secondary" id="usageUnlock" style="margin-left:8px">Unlock</button></div>`
+      : `<div class="issue error">Could not load usage: ${esc(r?.error || 'Unknown error')}</div>`;
+    $('#usageUnlock', status)?.addEventListener('click', () => openVaultModal());
+    $('#usageStats').innerHTML = '';
+    $('#usageUsers').innerHTML = '';
+    $('#usageRecent').innerHTML = '';
+    return;
+  }
+
+  const t = r.totals || {};
+  const pending = r.pendingLocal ? ` · ${r.pendingLocal} queued offline` : '';
+  status.innerHTML = `<span class="muted">${t.events || 0} event(s) in range${pending}</span>`;
+
+  const stats = [
+    [t.sld_generate || 0, 'SLDs generated'],
+    [t.pe_trace || 0, 'PE drawings traced'],
+    [t.ai_parse || 0, 'AI form fills'],
+    [t.sld_upload || 0, 'SLDs uploaded'],
+    [t.active_users || 0, 'Active users'],
+    [`${Number(t.total_kwp || 0).toFixed(1)} kWp`, 'Total SLD capacity'],
+  ];
+  $('#usageStats').innerHTML = stats.map(([v, l]) =>
+    `<div class="stat-card"><div class="stat-val">${esc(v)}</div><div class="stat-lbl">${esc(l)}</div></div>`
+  ).join('');
+
+  const users = r.byUser || [];
+  $('#usageUsers').innerHTML = users.length
+    ? `<table class="tbl"><thead><tr>
+        <th>User</th><th class="num">SLDs</th><th class="num">PE</th><th class="num">AI fills</th><th class="num">Uploads</th><th class="num">Total kWp</th><th>Last active</th>
+      </tr></thead><tbody>${users.map((u) => `<tr>
+        <td><b>${esc(u.user_name)}</b>${u.machines?.length ? `<div class="muted" style="font-size:11px">${esc(u.machines.join(', '))}</div>` : ''}</td>
+        <td class="num">${esc(u.sld_generate)}</td>
+        <td class="num">${esc(u.pe_trace)}</td>
+        <td class="num">${esc(u.ai_parse)}</td>
+        <td class="num">${esc(u.sld_upload)}</td>
+        <td class="num">${esc(Number(u.total_kwp || 0).toFixed(1))}</td>
+        <td class="muted">${esc(u.last_seen ? new Date(u.last_seen).toLocaleString() : '—')}</td>
+      </tr>`).join('')}</tbody></table>`
+    : '<p class="muted" style="margin:0">No usage recorded in this period yet.</p>';
+
+  const recent = r.recent || [];
+  $('#usageRecent').innerHTML = recent.length
+    ? `<table class="tbl"><thead><tr>
+        <th>Time</th><th>User</th><th>Action</th><th>Drawing / Invoice</th><th>Output</th><th>Result</th>
+      </tr></thead><tbody>${recent.map((ev) => {
+        const ref = [ev.drawing_no, ev.invoice_number].filter(Boolean).join(' · ') || '—';
+        const out = [
+          ev.kwp != null ? `${ev.kwp} kWp` : '',
+          ev.module_count != null ? `${ev.module_count} panels` : '',
+          ev.model || '',
+        ].filter(Boolean).join(' · ') || '—';
+        const resCls = ev.result === 'passed' || ev.result === 'ok' ? 'b-ok' : (ev.result === 'failed' || ev.result === 'error' ? 'b-bad' : 'b-none');
+        return `<tr>
+          <td class="muted">${esc(ev.created_at ? new Date(ev.created_at).toLocaleString() : '—')}</td>
+          <td>${esc(ev.user_name)}</td>
+          <td>${esc(USAGE_LABELS[ev.action] || ev.action)}</td>
+          <td>${esc(ref)}</td>
+          <td class="muted">${esc(out)}</td>
+          <td>${ev.result ? `<span class="badge ${resCls}">${esc(ev.result)}</span>` : '—'}</td>
+        </tr>`;
+      }).join('')}</tbody></table>`
+    : '<p class="muted" style="margin:0">No recent activity.</p>';
+}
+$('#usageDays')?.addEventListener('change', loadUsage);
+$('#refreshUsage')?.addEventListener('click', loadUsage);
 
 // ---------- OTA updates ----------
 const UP = { state: null, dismissed: false };
@@ -392,8 +697,13 @@ async function runInvoiceSearch() {
   try {
     const r = await window.sld.searchInvoices({ ...INV.args, offset: INV.offset });
     if (!r.ok) {
-      $('#invStatus').innerHTML = `<div class="issue error">Search failed: ${esc(r.error)}${/key/i.test(r.error) ? ' <button class="secondary" id="goKey" style="margin-left:8px">Enter key</button>' : ''}</div>`;
-      $('#goKey')?.addEventListener('click', () => { show('settings'); setTimeout(() => { $('#sEapiKey').scrollIntoView({ block: 'center' }); $('#sEapiKey').focus(); }, 200); });
+      if (r.locked) {
+        $('#invStatus').innerHTML = `<div class="issue error">${esc(r.error)} <button class="secondary" id="goUnlock" style="margin-left:8px">Unlock</button></div>`;
+        $('#goUnlock')?.addEventListener('click', () => openVaultModal());
+      } else {
+        $('#invStatus').innerHTML = `<div class="issue error">Search failed: ${esc(r.error)}${/key/i.test(r.error) ? ' <button class="secondary" id="goKey" style="margin-left:8px">Enter key</button>' : ''}</div>`;
+        $('#goKey')?.addEventListener('click', () => { show('settings'); setTimeout(() => { $('#manualCreds').open = true; $('#sEapiKey').scrollIntoView({ block: 'center' }); $('#sEapiKey').focus(); }, 200); });
+      }
       return;
     }
     INV.rows = INV.rows.concat(r.rows || []);
@@ -423,7 +733,13 @@ async function openInvoice(row) {
   let d;
   try { d = await window.sld.invoiceDetail(row.invoice_number || row.id, { customer_name: row.customer_name }); }
   catch (e) { d = { ok: false, error: e.message }; }
-  if (!d.ok) { pane.innerHTML = `<div class="issue error">Could not load ${esc(row.invoice_number)}: ${esc(d.error)}</div>`; return; }
+  if (!d.ok) {
+    pane.innerHTML = d.locked
+      ? `<div class="issue error">${esc(d.error)} <button class="secondary" id="detUnlock" style="margin-left:8px">Unlock</button></div>`
+      : `<div class="issue error">Could not load ${esc(row.invoice_number)}: ${esc(d.error)}</div>`;
+    $('#detUnlock', pane)?.addEventListener('click', () => openVaultModal());
+    return;
+  }
   const inv = d.invoice, sld = d.sld || { form: {}, notes: [], missing: [] };
   const libName = (kind, key) => { const e = (LIB[kind] || {})[key]; return e ? `${e.brand} ${e.model}` : ''; };
   const kv = [
@@ -600,7 +916,13 @@ function peArgs(d) {
 function peShow(r, d) {
   const out = $('#peOut');
   if (!out) return;
-  if (!r || !r.ok) { out.innerHTML = `<div class="issue error">${esc(r?.error || 'PE drawing failed')}</div>`; return; }
+  if (!r || !r.ok) {
+    out.innerHTML = r?.locked
+      ? `<div class="issue error">${esc(r.error)} <button class="secondary" id="peUnlock" style="margin-left:8px">Unlock</button></div>`
+      : `<div class="issue error">${esc(r?.error || 'PE drawing failed')}</div>`;
+    $('#peUnlock', out)?.addEventListener('click', () => openVaultModal());
+    return;
+  }
   const exp = d.sld?.form?.qty ? Number(d.sld.form.qty) : null;
   const match = exp == null ? '' : (Number(r.modules) === exp ? `<span class="badge b-ok">MATCHES PACKAGE (${exp})</span>`
     : `<span class="badge b-warn">PACKAGE SAYS ${exp}</span>`);
