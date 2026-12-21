@@ -43,6 +43,14 @@ def _override(p, key, computed, issues, label, minimum=None):
     return value
 
 
+def mppt_limit(inv, key, m):
+    """Limit for MPPT m: from the optional `<key>_by_mppt` list, else the common `key` value."""
+    per = inv.get(f"{key}_by_mppt")
+    if isinstance(per, list) and 1 <= m <= len(per) and isinstance(per[m - 1], (int, float)):
+        return per[m - 1]
+    return inv.get(key)
+
+
 def design(p):
     issues = Issues()
     phase = p["supply"]["phase"]
@@ -75,7 +83,7 @@ def design(p):
             issues.error("mppt.mismatch", f"MPPT {m} has parallel strings of different lengths {sorted(lengths)}")
         n_s = max(lengths)
         n_p = len(ss)
-        max_inputs = inv.get("max_strings_per_mppt")
+        max_inputs = mppt_limit(inv, "max_strings_per_mppt", m)
         if max_inputs and n_p > max_inputs:
             issues.error("mppt.inputs", f"MPPT {m} has {n_p} strings but only {max_inputs} input(s) per MPPT")
         g = {
@@ -95,10 +103,11 @@ def design(p):
         if g["vmp_cold"] > inv["mppt_voltage_max_v"]:
             issues.warn("dc.vmp_max", f"MPPT {m}: Vmp at {t_min:g} degC = {g['vmp_cold']:.0f} V is above the MPPT "
                         f"maximum {inv['mppt_voltage_max_v']} V")
-        if g["isc_total"] > inv["max_isc_per_mppt_a"]:
+        max_isc = mppt_limit(inv, "max_isc_per_mppt_a", m)
+        if g["isc_total"] > max_isc:
             issues.error("dc.isc", f"MPPT {m}: Isc {g['isc_total']:.2f} A exceeds inverter max short-circuit "
-                         f"current {inv['max_isc_per_mppt_a']} A per MPPT")
-        max_in = inv.get("max_input_current_per_mppt_a")
+                         f"current {max_isc} A per MPPT")
+        max_in = mppt_limit(inv, "max_input_current_per_mppt_a", m)
         if max_in and g["imp_total"] > max_in:
             issues.warn("dc.imp", f"MPPT {m}: Imp {g['imp_total']:.2f} A exceeds inverter max input current "
                         f"{max_in} A - inverter will current-limit (clipping)")
@@ -161,7 +170,13 @@ def design(p):
     i_calc = p_ac_w / R.V_PHASE if phase == 1 else p_ac_w / (math.sqrt(3) * R.V_LINE)
     i_ac = max(inv.get("max_ac_current_a") or 0, i_calc)
     mcb_min = R.AC_BREAKER_FACTOR * i_ac
-    mcb = _override(p, "ac_mcb_a", next_size(mcb_min, R.MCB_SIZES_A), issues, "Solar AC MCB", mcb_min)
+    mcb_calc = next_size(mcb_min, R.MCB_SIZES_A)
+    if mcb_calc is None:   # larger than any listed breaker: draw the largest and label it, never crash
+        mcb_calc = R.MCB_SIZES_A[-1]
+        if p["overrides"].get("ac_mcb_a") is None:
+            issues.error("ac.mcb", f"No AC breaker up to {mcb_calc} A covers the required {mcb_min:.1f} A - "
+                         f"set the breaker rating by override")
+    mcb = _override(p, "ac_mcb_a", mcb_calc, issues, "Solar AC MCB", mcb_min)
     ac_len = p["cables"]["ac_length_m"]
 
     def ac_vd(a):
