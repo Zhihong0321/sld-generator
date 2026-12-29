@@ -657,7 +657,8 @@ ipcMain.handle('pe:trace', async (_e, a) => {
     const aiRoof = ['tile', 'metal_deck'].includes(t.trace.roof_type) ? t.trace.roof_type : '';
     const file = pe.writePeProject(PROJECTS, { ...drawingNames(),
       invoiceNumber: a.invoiceNumber, clientName: a.clientName, address: a.address, module: a.module,
-      expected: a.expected ?? null, roofType: a.roofType || aiRoof || 'tile', rotate: a.rotate, layout: conv.layout,
+      expected: a.expected ?? null, roofType: a.roofType || aiRoof || 'tile', rotate: a.rotate,
+      layout: conv.count ? conv.layout : null,   // nothing traced: keep any earlier layout, still build the sheet
       source: { url: a.url, model: t.model, traced: new Date().toISOString(), modules: conv.count,
         stated_module_count: t.trace.stated_module_count ?? null, roof_type_ai: t.trace.roof_type || null },
     });
@@ -678,6 +679,7 @@ ipcMain.handle('pe:trace', async (_e, a) => {
     if (Number.isFinite(stated) && stated > 0 && stated !== conv.count) {
       notes.unshift(`The PV drawing says ${stated} modules but the AI traced ${conv.count}. Check the layout.`);
     }
+    if (!conv.count) notes.unshift('No modules detected: any earlier layout was kept. Check the PV image and trace again.');
     if (!a.roofType && !aiRoof) notes.push('The AI could not tell the roof type: drawn as roof tile. Pick the right one and rebuild.');
     return { ...b, ai: { model: t.model, seconds: t.seconds, tokens: t.tokens, roof_type: t.trace.roof_type || null,
       stated_module_count: t.trace.stated_module_count ?? null }, notes };

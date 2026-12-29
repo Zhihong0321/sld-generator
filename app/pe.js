@@ -14,17 +14,29 @@ const TRACE_PROMPT = `You trace a solar PV roof layout drawing (an aerial roof p
 Return ONLY this JSON object, all coordinates in image pixels (origin top-left, y down):
 {
   "modules": [[x, y, w, h], ...],
-  "outlines": [ {"points": [[x, y], ...]} ],
+  "footprint": [[x, y], ...],
+  "obstructions": [[x, y, w, h], ...],
   "stated_module_count": <number shown in a "PV MODULES n/n" label, or null>,
   "roof_type": "tile" | "metal_deck" | "unknown",
   "notes": [string]
 }
 
 - "modules": EVERY solar module rectangle drawn on the roof, one entry each. For a tilted module give its axis-aligned bounding box.
-- "outlines": the roof edge outlines (white line polygons), ridge or hip lines (2-point lines) and boxes around obstructions (water heater, skylight, AC units) that modules avoid. Keep it simple: 1 to 8 entries.
+- Draw a simplified flat 2D plan, looking straight down. "footprint" is ONE outside perimeter of the connected roof, including empty wings. Walk clockwise around the eaves, using only major corners, normally 4 to 12 vertices. Keep real steps and recesses. Straighten nearly horizontal/vertical edges. Do not repeat the first point. No crossing edges. If uncertain, return [] and explain in notes.
+- Ignore interior roof planes, ridges, valleys, hip lines, pitch, perspective, seams, shadows, annotations, neighbouring buildings and the page border. Never draw 3D faces or diagonals across the roof.
+- "obstructions": only clearly visible roof obstacles such as skylights, AC units and water heaters, one bounding rectangle each. Do not include unobstructed roof areas. Preserve the actual positions of all panels and obstacles.
 - "roof_type": clay or concrete roof tiles = "tile"; corrugated metal sheet roof = "metal_deck".
 - Count modules carefully, row by row. Do not count the dark info bar at the bottom, or existing panels / water heaters.
 - Modules in the same row share the same y and h; modules in the same column share the same x and w.`;
+
+// Pass 2: the same model checks its own pass-1 trace against the picture.
+const CHECK_PROMPT = `${TRACE_PROMPT}
+
+This is the SECOND PASS. You are given the image and the JSON from the first pass. Check it against the image and return the full corrected JSON in the same format:
+- Count the modules in the image again, row by row. Add missed modules, remove extra or duplicated ones.
+- Every rectangle must sit on its module. Modules that touch in the image share the exact same edge (x + w of one = x of the next). Keep the real aisles between separate blocks.
+- The footprint is one roof perimeter with no crossing edges, and every module lies inside it.
+- "notes": say what you corrected, or return [] if nothing needed correcting.`;
 
 function guessType(buf, url) {
   if (buf.length > 4 && buf[0] === 0x89 && buf[1] === 0x50) return 'image/png';
@@ -66,8 +78,8 @@ function responseText(d) {
   return parts.join('');
 }
 
-// cfg: { base, model, key, effort }
-async function traceImage(dataUri, cfg) {
+// One call to the vision model. cfg: { base, model, key, effort }
+async function askModel(dataUri, cfg, instructions, ask) {
   if (!cfg.key) return { ok: false, error: 'No PE drawing AI key: add it under Settings → PE drawing AI.' };
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 240000);
@@ -81,9 +93,9 @@ async function traceImage(dataUri, cfg) {
       },
       body: JSON.stringify({
         model: cfg.model, reasoning: { effort: cfg.effort || 'medium' },
-        instructions: TRACE_PROMPT,
+        instructions,
         input: [{ role: 'user', content: [
-          { type: 'input_text', text: 'Trace this PV layout drawing.' },
+          { type: 'input_text', text: ask },
           { type: 'input_image', image_url: dataUri },
         ] }],
       }),
@@ -98,6 +110,57 @@ async function traceImage(dataUri, cfg) {
   } catch (e) {
     return { ok: false, error: e.name === 'AbortError' ? `${cfg.model}: timed out` : `${cfg.model}: ${e.message}` };
   } finally { clearTimeout(t); }
+}
+
+// Two passes: draw, then re-check. A failed or weaker second pass never loses the first one.
+async function traceImage(dataUri, cfg) {
+  const first = await askModel(dataUri, cfg, TRACE_PROMPT, 'Trace this PV layout drawing.');
+  if (!first.ok) return first;
+  const second = await askModel(dataUri, cfg, CHECK_PROMPT,
+    `Re-check this first-pass trace against the image:\n${JSON.stringify(first.trace)}`);
+  const list = (t) => (Array.isArray(t?.notes) ? t.notes.map(String) : []);
+  if (!second.ok) {
+    return { ...first, trace: { ...first.trace, notes: [...list(first.trace), `Second check did not run, showing the first pass: ${second.error}`] } };
+  }
+  const a = traceToLayout(first.trace), b = traceToLayout(second.trace);
+  const trace = { ...first.trace, ...second.trace };
+  const notes = list(second.trace).map((n) => `Re-check: ${n}`);
+  if (!b.count && a.count) {
+    trace.modules = first.trace.modules;
+    notes.push('The second check returned no modules: kept the modules from the first pass.');
+  }
+  if (b.noOutline && !a.noOutline) {
+    trace.footprint = first.trace.footprint;
+    notes.push('The second check returned a bad roof outline: kept the outline from the first pass.');
+  }
+  if (b.count && a.count !== b.count) notes.unshift(`Second check changed the panel count from ${a.count} to ${b.count}. Check the layout.`);
+  if (!['tile', 'metal_deck'].includes(trace.roof_type)) trace.roof_type = first.trace.roof_type;
+  trace.stated_module_count = second.trace.stated_module_count ?? first.trace.stated_module_count;
+  trace.notes = notes;
+  const tokens = first.tokens == null && second.tokens == null ? null : (first.tokens || 0) + (second.tokens || 0);
+  return { ok: true, trace, model: second.model, tokens, seconds: Math.round((first.seconds + second.seconds) * 10) / 10 };
+}
+
+// A roof polygon closes automatically in the renderer. Reject a bad perimeter
+// instead of connecting unrelated lines or inventing a rectangular roof.
+function simpleFootprint(points) {
+  if (points.length < 3 || points.length > 24) return false;
+  if (new Set(points.map(p => p.join(','))).size !== points.length) return false;
+  const cross = ([x, y], [u, v], [a, b]) => (u - x) * (b - y) - (v - y) * (a - x);
+  const n = points.length;
+  let area = 0;
+  for (let i = 0; i < n; i++) {
+    const a = points[i], b = points[(i + 1) % n];
+    area += a[0] * b[1] - b[0] * a[1];
+    for (let j = i + 2; j < n; j++) {
+      if (!i && j === n - 1) continue;
+      const c = points[j], d = points[(j + 1) % n];
+      if ([0, 1].some(k => Math.max(a[k], b[k]) < Math.min(c[k], d[k]) ||
+          Math.max(c[k], d[k]) < Math.min(a[k], b[k]))) continue;
+      if (cross(a,b,c) * cross(a,b,d) <= 0 && cross(c,d,a) * cross(c,d,b) <= 0) return false;
+    }
+  }
+  return area !== 0;
 }
 
 // Pixel trace -> PE layout in module units (1 = module short side). Never throws.
@@ -125,12 +188,22 @@ function traceToLayout(trace) {
   const xs = snap(rects.map((m) => m[0])), ys = snap(rects.map((m) => m[1]));
   const modules = rects.map((m, i) => ({ rect: [r3(xs[i]), r3(ys[i]), r3(m[2]), r3(m[3])] }));
   const outlines = [];
-  for (const o of Array.isArray(trace?.outlines) ? trace.outlines : []) {
-    const pts = (Array.isArray(o?.points) ? o.points : Array.isArray(o) ? o : [])
-      .map((p) => [Number(p?.[0]), Number(p?.[1])]).filter((p) => p.every(Number.isFinite));
-    if (pts.length >= 2) outlines.push({ points: pts.map(([x, y]) => [r3(x), r3(y)]) });
+  const raw = Array.isArray(trace?.footprint) ? trace.footprint : [];
+  const points = raw.filter(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite))
+    .map(([x, y]) => [r3(x), r3(y)]);
+  const valid = points.length === raw.length;
+  if (points.length && points[0].join() === points.at(-1).join()) points.pop();
+  const noOutline = !valid || !simpleFootprint(points);
+  if (noOutline) notes.push('Roof outline missing or crossing: drawn without it. Check the PV image and trace again.');
+  else outlines.push({ points });
+  for (const box of Array.isArray(trace?.obstructions) ? trace.obstructions : []) {
+    if (Array.isArray(box) && box.length === 4 && box.every(Number.isFinite) && box[2] > 0 && box[3] > 0) {
+      outlines.push({ rect: box.map(r3) });
+    } else {
+      notes.push('An unreadable obstruction was skipped. Check the roof plan.');
+    }
   }
-  return { layout: { outlines, modules }, count: modules.length, notes };
+  return { layout: { outlines, modules }, count: modules.length, noOutline, notes };
 }
 
 // Write projects/PE-<invoice>.json (keeping the earlier trace) and return its path.

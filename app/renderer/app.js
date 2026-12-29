@@ -952,6 +952,7 @@ function peCardHtml(d) {
         <button class="primary" id="peTrace"${pv.length ? '' : ' disabled'}>Trace with AI &amp; build</button>
         <button class="ghost" id="peRebuild" hidden>Rebuild</button></div></div>
     </div>
+    <p class="muted">New traces show the roof perimeter, panels and obstructions in plan view. Rebuild keeps the saved trace.</p>
     <div id="peOut" style="margin-top:10px"></div>
   </div>`;
 }
@@ -1030,7 +1031,7 @@ async function wirePeCard(d) {
     const f = pePvDrawings(d)[Number($('#peCard input[name=pePv]:checked')?.value || 0)];
     if (!f) return;
     $('#peTrace').disabled = true; $('#peRebuild').disabled = true;
-    $('#peOut').innerHTML = '<p class="muted">Tracing the PV drawing with AI and building the PE sheet… (about 10-40 s)</p>';
+    $('#peOut').innerHTML = '<p class="muted">Tracing the PV drawing with AI and building the PE sheet: pass 1 draws, pass 2 re-checks… (about 20-80 s)</p>';
     let r;
     try { r = await window.sld.peTrace({ ...peArgs(d), url: f.url }); } catch (e) { r = { ok: false, error: e.message }; }
     $('#peTrace').disabled = false; $('#peRebuild').disabled = false;

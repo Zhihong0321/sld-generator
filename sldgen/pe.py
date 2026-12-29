@@ -195,7 +195,7 @@ def build_layout(pe):
             if orient not in ("portrait", "landscape"):
                 problems.append(f"{kind} {i}: orientation '{orient}' unknown, drawn portrait.")
                 orient = "portrait"
-            gap = num(a.get("gap"), 0.03)
+            gap = num(a.get("gap"), 0.0)
             skip = {(int(num(s[0])), int(num(s[1]))) for s in (a.get("skip") or []) if isinstance(s, (list, tuple)) and len(s) >= 2}
             hook_end = {"start": False, "end": True}.get(str(a.get("hook_side")).lower())
             mw, mh = (1.0, aspect) if orient == "portrait" else (aspect, 1.0)
@@ -203,16 +203,33 @@ def build_layout(pe):
                 for c in range(1, cols + 1):
                     if (r, c) not in skip:
                         modules.append({"x": x0 + (c - 1) * (mw + gap), "y": y0 + (r - 1) * (mh + gap),
-                                        "w": mw, "h": mh, "orient": orient, "hook_end": hook_end})
+                                        "w": mw, "h": mh, "orient": orient, "hook_end": hook_end,
+                                        "single": kind == "module"})
         except Exception as e:
             problems.append(f"{kind} {i} could not be read ({e}): skipped.")
 
+    close_gaps([m for m in modules if m["single"]])
     rot = int(num(lay.get("rotate"), 0)) % 360
     orient_hooks(modules, pe["roof_type"], rot if rot in (90, 180, 270) else 0)
     rails = make_rails(modules)
     if not modules:
         problems.append("Layout has no modules: give layout.arrays or layout.modules.")
     return outlines, modules, rails
+
+
+def close_gaps(modules, limit=0.3):
+    """Join neighbouring panels edge to edge. Traced positions leave slivers (or small overlaps)
+    between panels of one block; anything wider than `limit` is a real aisle and is kept."""
+    # rows first (x), then columns (y); (position, size, cross position, cross size, shared part needed)
+    for p, size, q, cross, share in (("x", "w", "y", "h", 0.5), ("y", "h", "x", "w", 0.25)):
+        done = []
+        for m in sorted(modules, key=lambda m: m[p]):
+            edges = [n[p] + n[size] for n in done
+                     if min(m[q] + m[cross], n[q] + n[cross]) - max(m[q], n[q]) > share * min(m[cross], n[cross])]
+            near = [e for e in edges if abs(m[p] - e) < limit]
+            if near:
+                m[p] = max(near)
+            done.append(m)
 
 
 def orient_hooks(modules, roof_type, rot):
