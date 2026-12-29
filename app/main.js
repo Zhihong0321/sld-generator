@@ -688,6 +688,62 @@ ipcMain.handle('pe:trace', async (_e, a) => {
   }
 });
 
+// Send the current drawing and the engineer's comment to the AI, then build the next revision.
+ipcMain.handle('pe:revise', async (_e, a) => {
+  try {
+    const comment = String(a?.comment || '').trim();
+    if (!comment) return { ok: false, error: "Type the engineer's comment first." };
+    const file = peFile(a?.invoiceNumber);
+    const p = readJson(file, null);
+    if (!p) return { ok: false, error: 'Trace the PV drawing first.' };
+    const s = getSettings();
+    if (!s.peKey && getVault().isLocked()) {
+      return { ok: false, locked: true, error: 'Credentials are locked. Enter the company password to unlock.' };
+    }
+    const dn = p.project?.drawing_no || peName(a.invoiceNumber), rev = String(p.project?.revision || '');
+    const rotate = Number(p.layout?.rotate) || 0;
+    const missing = [];
+    const img = await peImage(p.source?.url || a.url);
+    if (!img.ok) missing.push(`The roof picture was not sent to the AI (${img.error}).`);
+    let drawing = null;
+    try {
+      drawing = 'data:image/png;base64,' + fs.readFileSync(path.join(OUTPUT, dn, `${dn}_PE${rev ? '_Rev' + rev : ''}_preview.png`)).toString('base64');
+    } catch { missing.push('No preview of the current drawing on this PC: the AI got the panel positions only.'); }
+    const t = await pe.reviseDrawing({ layout: p.layout, roofType: p.roof_type, rotate, comment,
+      photo: img.ok ? img.dataUri : null, drawing }, { base: s.peBase, model: s.peModel, key: s.peKey, effort: s.peEffort });
+    if (!t.ok) {
+      getUsage().record({ action: 'pe_trace', invoice_number: a.invoiceNumber, drawing_no: peName(a.invoiceNumber), result: 'error', model: s.peModel });
+      return { ok: false, error: t.error, raw: t.raw };
+    }
+    const conv = pe.traceToLayout(t.trace);
+    let layout = conv.count ? conv.layout : null;
+    if (layout && conv.noOutline) {   // keep the roof outline the drawing already had
+      layout = { ...layout, outlines: [...(p.layout?.outlines || []).filter((o) => o?.points), ...layout.outlines] };
+    }
+    const next = Number.isFinite(Number(rev)) ? String(Number(rev) + 1).padStart(2, '0') : '01';
+    const turn = [90, 180, 270].includes(Number(t.trace.turn)) ? Number(t.trace.turn) : 0;
+    const aiRoof = ['tile', 'metal_deck'].includes(t.trace.roof_type) ? t.trace.roof_type : '';
+    const aiNotes = Array.isArray(t.trace.notes) ? t.trace.notes.map(String) : [];
+    pe.writePeProject(PROJECTS, { ...drawingNames(),
+      invoiceNumber: a.invoiceNumber, clientName: a.clientName, address: a.address, module: a.module,
+      expected: a.expected ?? null, roofType: aiRoof || p.roof_type, rotate: (rotate + turn) % 360, layout, revision: next,
+      comments: [...(Array.isArray(p.comments) ? p.comments : []), { revision: next, date: new Date().toISOString(), comment, notes: aiNotes }],
+    });
+    const b = await peBuild(file);
+    getUsage().record({ action: 'pe_trace', invoice_number: a.invoiceNumber, drawing_no: peName(a.invoiceNumber),
+      result: b.ok ? (b.result || 'ok') : 'error', kwp: b.kwp, module_count: b.modules, model: t.model, tokens: t.tokens,
+      meta: { roof_type: b.roof_type, seconds: t.seconds, revision: next } });
+    const notes = [`Revision ${next}, from the comment: ${comment}`, ...missing,
+      // an outline kept from the earlier drawing is not "drawn without it"
+      ...(conv.count ? conv.notes.filter((n) => !(conv.noOutline && layout.outlines.some((o) => o?.points) && n.startsWith('Roof outline')))
+        : ['The AI returned no panels: the earlier layout was kept.']), ...aiNotes];
+    return { ...b, revision: next, rotate: (rotate + turn) % 360, sourceUrl: p.source?.url,
+      ai: { model: t.model, seconds: t.seconds, tokens: t.tokens }, notes };
+  } catch (e) {
+    return { ok: false, error: String(e?.message || e) };
+  }
+});
+
 // Rebuild without calling the AI again: change roof type and/or rotation.
 ipcMain.handle('pe:build', async (_e, a) => {
   try {

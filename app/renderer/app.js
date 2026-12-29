@@ -954,6 +954,12 @@ function peCardHtml(d) {
     </div>
     <p class="muted">New traces show the roof perimeter, panels and obstructions in plan view. Rebuild keeps the saved trace.</p>
     <div id="peOut" style="margin-top:10px"></div>
+    <div id="peReviseBox" style="margin-top:12px" hidden>
+      <label class="field"><span class="lbl">Engineer's comment</span>
+        <textarea id="peComment" rows="3" placeholder="e.g. Move the bottom row one panel to the right and remove the last panel"></textarea></label>
+      <div class="row" style="margin:8px 0 0"><button class="primary" id="peRevise">Send to AI &amp; redraw</button></div>
+      <div id="peReviseMsg"></div>
+    </div>
   </div>`;
 }
 
@@ -998,6 +1004,7 @@ function peShow(r, d) {
   const url = r.sourceUrl || pePvDrawings(d)[Number($('#peCard input[name=pePv]:checked')?.value || 0)]?.url;
   if (url) window.sld.peImage(url).then((x) => { const box = $('#pePvBig'); if (box && x.ok) box.innerHTML = `<img alt="PV drawing" src="${x.dataUri}">`; });
   $('#peRebuild').hidden = false;
+  $('#peReviseBox').hidden = false;
 }
 
 async function wirePeCard(d) {
@@ -1030,11 +1037,11 @@ async function wirePeCard(d) {
   $('#peTrace').addEventListener('click', async () => {
     const f = pePvDrawings(d)[Number($('#peCard input[name=pePv]:checked')?.value || 0)];
     if (!f) return;
-    $('#peTrace').disabled = true; $('#peRebuild').disabled = true;
+    $('#peTrace').disabled = true; $('#peRebuild').disabled = true; $('#peRevise').disabled = true;
     $('#peOut').innerHTML = '<p class="muted">Tracing the PV drawing with AI and building the PE sheet: pass 1 draws, pass 2 re-checks… (about 20-80 s)</p>';
     let r;
     try { r = await window.sld.peTrace({ ...peArgs(d), url: f.url }); } catch (e) { r = { ok: false, error: e.message }; }
-    $('#peTrace').disabled = false; $('#peRebuild').disabled = false;
+    $('#peTrace').disabled = false; $('#peRebuild').disabled = false; $('#peRevise').disabled = false;
     if (INV.sel !== inv) return;
     if (r.ok && !$('#peRoof').value && r.roof_type) $('#peRoof').value = r.roof_type;
     peShow({ ...r, sourceUrl: f.url }, d);
@@ -1045,6 +1052,27 @@ async function wirePeCard(d) {
     try { r = await window.sld.peBuild(peArgs(d)); } catch (e) { r = { ok: false, error: e.message }; }
     $('#peRebuild').disabled = false;
     if (INV.sel !== inv) return;
+    peShow(r, d);
+  });
+  $('#peRevise').addEventListener('click', async () => {
+    const comment = $('#peComment').value.trim();
+    const msg = $('#peReviseMsg'), buttons = ['#peTrace', '#peRebuild', '#peRevise'].map((s) => $(s));
+    if (!comment) { msg.innerHTML = '<div class="issue warning" style="margin-top:8px">Type the engineer\'s comment first.</div>'; return; }
+    buttons.forEach((b) => { b.disabled = true; });
+    msg.innerHTML = '<p class="muted">The AI is redrawing from the comment: pass 1 changes, pass 2 re-checks… (about 20-80 s)</p>';
+    let r;
+    try { r = await window.sld.peRevise({ ...peArgs(d), comment }); } catch (e) { r = { ok: false, error: e.message }; }
+    buttons.forEach((b) => { b.disabled = false; });
+    if (INV.sel !== inv) return;
+    if (!r.ok) {   // the drawing on screen and the typed comment stay
+      msg.innerHTML = `<div class="issue error" style="margin-top:8px">${esc(r.error || 'Redraw failed')}</div>`;
+      if (r.locked) openVaultModal();
+      return;
+    }
+    msg.innerHTML = '';
+    $('#peComment').value = '';
+    $('#peRot').value = String(r.rotate);
+    if (r.roof_type) $('#peRoof').value = r.roof_type;
     peShow(r, d);
   });
 }

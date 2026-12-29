@@ -38,6 +38,33 @@ This is the SECOND PASS. You are given the image and the JSON from the first pas
 - The footprint is one roof perimeter with no crossing edges, and every module lies inside it.
 - "notes": say what you corrected, or return [] if nothing needed correcting.`;
 
+// Revision from an engineer's comment. The layout is edited in its own units, so
+// nothing has to be converted back to picture pixels.
+const REVISE_PROMPT = `You revise a solar PV module layout plan from an engineer's comment.
+
+You get: the current layout as JSON, the comment, the roof PV picture it was traced from, and (when available) the drawing that was generated from the layout. The drawing is the layout turned clockwise by the stated angle: when the engineer says left, right, top or bottom, they mean the DRAWING, so turn that back into layout directions.
+
+Return ONLY this JSON object, in the SAME units and axes as the current layout (1 unit = a panel's short side, x right, y down):
+{
+  "modules": [[x, y, w, h], ...],
+  "footprint": [[x, y], ...],
+  "obstructions": [[x, y, w, h], ...],
+  "roof_type": "tile" | "metal_deck",
+  "turn": 0 | 90 | 180 | 270,
+  "notes": [string]
+}
+
+- Change ONLY what the comment asks. Copy everything else exactly, including every panel position.
+- The comment overrides the pictures.
+- Panels in one block share edges. Gaps under 0.3 are closed automatically, so an aisle or walkway must be at least 0.5.
+- "footprint" is one roof perimeter, walked clockwise, with no crossing edges.
+- "turn": extra clockwise turn of the whole drawing, only if the comment asks for it, otherwise 0.
+- "notes": one short line per change made. Start a line with "Not done:" for anything the comment asks that this JSON cannot express (rails, hooks, section details, title block text), or that is unclear.`;
+
+const REVISE_CHECK = `${REVISE_PROMPT}
+
+This is the SECOND PASS. You also get the result of the first pass. Check that every point of the comment was applied correctly and that nothing else changed, then return the full corrected JSON. "notes" must describe all changes from the current layout, not only your corrections.`;
+
 function guessType(buf, url) {
   if (buf.length > 4 && buf[0] === 0x89 && buf[1] === 0x50) return 'image/png';
   if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8) return 'image/jpeg';
@@ -79,7 +106,7 @@ function responseText(d) {
 }
 
 // One call to the vision model. cfg: { base, model, key, effort }
-async function askModel(dataUri, cfg, instructions, ask) {
+async function askModel(images, cfg, instructions, ask) {
   if (!cfg.key) return { ok: false, error: 'No PE drawing AI key: add it under Settings → PE drawing AI.' };
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 240000);
@@ -96,7 +123,7 @@ async function askModel(dataUri, cfg, instructions, ask) {
         instructions,
         input: [{ role: 'user', content: [
           { type: 'input_text', text: ask },
-          { type: 'input_image', image_url: dataUri },
+          ...[images].flat().filter(Boolean).map((image_url) => ({ type: 'input_image', image_url })),
         ] }],
       }),
     });
@@ -112,12 +139,37 @@ async function askModel(dataUri, cfg, instructions, ask) {
   } finally { clearTimeout(t); }
 }
 
+function traceImage(dataUri, cfg) {
+  return twoPasses(dataUri, cfg, TRACE_PROMPT, 'Trace this PV layout drawing.', CHECK_PROMPT,
+    (first) => `Re-check this first-pass trace against the image:\n${JSON.stringify(first)}`);
+}
+
+// Saved project layout -> the JSON shape the AI reads and writes.
+function layoutToTrace(layout) {
+  const outlines = Array.isArray(layout?.outlines) ? layout.outlines : [];
+  return {
+    modules: (Array.isArray(layout?.modules) ? layout.modules : []).map((m) => m?.rect).filter(Array.isArray),
+    footprint: outlines.find((o) => Array.isArray(o?.points))?.points || [],
+    obstructions: outlines.map((o) => o?.rect).filter(Array.isArray),
+  };
+}
+
+// r: { layout, roofType, rotate, comment, photo, drawing } (photo and drawing: data URIs or null)
+function reviseDrawing(r, cfg) {
+  const images = [r.photo, r.drawing].filter(Boolean);
+  const names = [r.photo && 'the roof PV picture', r.drawing && 'the current generated drawing'].filter(Boolean);
+  const ask = `Current layout:\n${JSON.stringify({ ...layoutToTrace(r.layout), roof_type: r.roofType })}\n\n`
+    + `The drawing is this layout turned ${r.rotate} degrees clockwise. Pictures attached, in order: ${names.join(', ') || 'none'}.\n\n`
+    + `Engineer's comment:\n${r.comment}`;
+  return twoPasses(images, cfg, REVISE_PROMPT, ask, REVISE_CHECK,
+    (first) => `${ask}\n\nFirst-pass result:\n${JSON.stringify(first)}`);
+}
+
 // Two passes: draw, then re-check. A failed or weaker second pass never loses the first one.
-async function traceImage(dataUri, cfg) {
-  const first = await askModel(dataUri, cfg, TRACE_PROMPT, 'Trace this PV layout drawing.');
+async function twoPasses(images, cfg, drawPrompt, drawAsk, checkPrompt, checkAsk) {
+  const first = await askModel(images, cfg, drawPrompt, drawAsk);
   if (!first.ok) return first;
-  const second = await askModel(dataUri, cfg, CHECK_PROMPT,
-    `Re-check this first-pass trace against the image:\n${JSON.stringify(first.trace)}`);
+  const second = await askModel(images, cfg, checkPrompt, checkAsk(first.trace));
   const list = (t) => (Array.isArray(t?.notes) ? t.notes.map(String) : []);
   if (!second.ok) {
     return { ...first, trace: { ...first.trace, notes: [...list(first.trace), `Second check did not run, showing the first pass: ${second.error}`] } };
@@ -216,7 +268,7 @@ function writePeProject(dir, a) {
     drawing: 'pe',
     project: {
       client_name: str(a.clientName), address: str(a.address),
-      drawing_no: `PE-${inv}`, revision: str(prev?.project?.revision) || '00',
+      drawing_no: `PE-${inv}`, revision: str(a.revision) || str(prev?.project?.revision) || '00',
       date: new Date().toISOString().slice(0, 10),
       drawn_by: str(a.drawn_by ?? prev.project?.drawn_by),
       approved_by: str(a.approved_by ?? prev.project?.approved_by),
@@ -227,10 +279,11 @@ function writePeProject(dir, a) {
     expected_modules: a.expected ?? prev.expected_modules ?? null,
     layout: { ...(a.layout || prev.layout || {}), rotate: numOr(a.rotate, numOr(prev?.layout?.rotate, 90)) },
     source: a.source || prev.source || null,
+    comments: a.comments || prev.comments || [],   // engineer comments, one per revision
   };
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(file, JSON.stringify(p, null, 2) + '\n', 'utf8');
   return file;
 }
 
-module.exports = { fetchImage, traceImage, traceToLayout, writePeProject, TRACE_PROMPT };
+module.exports = { fetchImage, reviseDrawing, layoutToTrace, traceImage, traceToLayout, writePeProject, TRACE_PROMPT };
